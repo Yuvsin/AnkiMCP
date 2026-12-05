@@ -73,3 +73,44 @@ def delete_deck(deck: str, confirm: bool = False) -> str:
     anki_request("deleteDecks", {"decks": [deck], "cardsToo": True})
 
     return f"Deleted deck: {deck}"
+
+@mcp.tool()
+def update_card(
+    note_id: int,
+    front: str | None = None,
+    back: str | None = None
+) -> str:
+    """Update the front and/or back of an Anki flashcard."""
+
+    fields = {}
+
+    if front is not None:
+        fields["Front"] = front
+
+    if back is not None:
+        fields["Back"] = back
+
+    if not fields:
+        raise ValueError("Provide a front or back to update.")
+
+    anki_request("updateNoteFields", {
+        "note": {
+            "id": note_id,
+            "fields": fields
+        }
+    })
+
+    return f"Updated note {note_id} successfully."
+
+@mcp.tool()
+def delete_card(note_id: int, confirm: bool = False) -> str:
+    """Delete an Anki note and its associated flashcards."""
+
+    if not confirm:
+        return "Deletion requires confirmation."
+
+    anki_request("deleteNotes", {
+        "notes": [note_id]
+    })
+
+    return f"Deleted note {note_id}."
