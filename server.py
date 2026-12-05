@@ -1,5 +1,10 @@
 from mcp.server import MCPServer
 from anki_client import anki_request
+from pydantic import BaseModel
+
+class Flashcard(BaseModel):
+    front: str
+    back: str
 
 mcp = MCPServer("Anki MCP")
 
@@ -114,3 +119,33 @@ def delete_card(note_id: int, confirm: bool = False) -> str:
     })
 
     return f"Deleted note {note_id}."
+
+@mcp.tool()
+def add_cards(deck: str, cards: list[Flashcard]) -> dict:
+    """Add multiple front-and-back flashcards to an Anki deck."""
+
+    notes = []
+
+    for card in cards:
+        note = {
+            "deckName": deck,
+            "modelName": "Basic",
+            "fields": {
+                "Front": card.front,
+                "Back": card.back
+            },
+            "options": {
+                "allowDuplicate": False
+            }
+        }
+
+        notes.append(note)
+
+    results = anki_request("addNotes", {"notes": notes})
+
+    return {
+        "total": len(cards),
+        "added": sum(r is not None for r in results),
+        "failed": sum(r is None for r in results),
+        "note_ids": results
+    }
