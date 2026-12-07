@@ -1,6 +1,7 @@
 from mcp.server import MCPServer
 from anki_client import anki_request
 from pydantic import BaseModel
+from pdf_client import read_pdf
 
 class Flashcard(BaseModel):
     front: str
@@ -149,3 +150,13 @@ def add_cards(deck: str, cards: list[Flashcard]) -> dict:
         "failed": sum(r is None for r in results),
         "note_ids": results
     }
+
+@mcp.tool()
+def extract_pdf_text(filename: str) -> dict:
+    """
+    Extract text from a PDF in the documents folder.
+
+    Returns text organized by page for use in
+    generating study material and flashcards.
+    """
+    return read_pdf(filename)
