@@ -1,0 +1,78 @@
+# Anki MCP
+
+Anki MCP lets an LLM client search and edit a local Anki collection through AnkiConnect. It runs as a Python subprocess and communicates with the client over stdio.
+
+## Current tools
+
+| Task | Tools | Behavior |
+| --- | --- | --- |
+| Manage decks | `list_decks`, `search_decks`, `create_deck`, `delete_deck` | Search names by substring. Deleting a deck includes its subdecks and cards and requires confirmation. |
+| Create flashcards | `add_card`, `add_cards` | Create Basic notes in an existing deck. Batch results preserve input order and report failed entries by zero-based index. |
+| Find and edit notes | `search_cards`, `update_card`, `delete_card` | Search using Anki query syntax. Update Front or Back by note ID. Confirmed deletion removes the note and all cards it generates. |
+| Check potential duplicates | `find_similar_cards` | Rank notes in one deck by similarity to a proposed front and back. Requires the semantic dependencies for comparisons. |
+| Check the connection to the server | `hello` | Return a greeting without contacting Anki. |
+
+## Installation
+
+1. Install Python 3.11 or later and [Anki Desktop](https://apps.ankiweb.net/). In Anki, open **Tools → Add-ons → Get Add-ons**, enter `2055492159`, and restart Anki. Keep your collection open while using the server. The server uses AnkiConnect's default local endpoint, `http://127.0.0.1:8765`. [AnkiConnect add-on](https://ankiweb.net/shared/info/2055492159)
+2. Clone the repository and create a virtual environment.
+
+   ```sh
+   git clone https://github.com/Yuvsin/AnkiMCP.git
+   cd AnkiMCP
+   python -m venv .venv
+   ```
+
+3. Activate the environment with `source .venv/bin/activate` on macOS/Linux or `.\.venv\Scripts\Activate.ps1` in Windows PowerShell. Install the core dependencies.
+
+   ```sh
+   python -m pip install -r requirements.txt
+   ```
+
+4. For semantic comparisons, also run `python -m pip install -r requirements-semantic.txt`. This installs Sentence Transformers and its PyTorch dependency. The standalone PDF utility has its own optional installation, `python -m pip install -r requirements-pdf.txt`.
+
+## Run and inspect
+
+Run `python server.py` in the activated environment. The process waits for a client on standard input. A configured client launches its own process.
+
+To test interactively, install Node.js with npm and run `npx @modelcontextprotocol/inspector`. Open the displayed local URL, choose **STDIO**, set the command to the virtual environment's Python executable and the argument to the absolute path to `server.py`. Connect, list tools, then call `hello` and `list_decks` to check the MCP connection and AnkiConnect separately. [Inspector documentation](https://github.com/modelcontextprotocol/inspector)
+
+## Connect Claude Desktop
+
+Open **Settings → Developer → Edit Config**. Add the `anki` entry under `mcpServers`, replace both paths with absolute paths on your machine, and restart Claude Desktop. On Windows, use a command such as `C:/path/to/AnkiMCP/.venv/Scripts/python.exe` and an argument such as `C:/path/to/AnkiMCP/server.py`.
+
+```json
+{
+  "mcpServers": {
+    "anki": {
+      "command": "/absolute/path/to/AnkiMCP/.venv/bin/python",
+      "args": ["/absolute/path/to/AnkiMCP/server.py"]
+    }
+  }
+}
+```
+
+Example requests for a connected client include:
+
+- “Which of my decks have ‘biology’ in the name?”
+- “Check whether my Physiology deck already covers this card: ‘What does insulin do?’ / ‘It lowers blood glucose.’ Show the closest matches.”
+- “Find the notes tagged `exam1` and show their fronts, backs, and note IDs.”
+
+For PDF-based study, attach the PDF directly to a client that supports document and image analysis. For example, ask “Draft five cards from the diagram on page 3. Show me the cards, then add the ones I approve to Physiology.” The client reads the attachment and sends the selected fronts and backs to the card tools. The separate `pdf_client.read_pdf` utility extracts page text from local files in `documents/` and is available only from Python.
+
+## Semantic similarity
+
+On the first comparison, Sentence Transformers downloads `sentence-transformers/all-MiniLM-L6-v2` into the local Hugging Face cache. The server reuses the loaded CPU model for subsequent requests. It strips HTML for comparison, embeds fronts and backs in batches, and averages the two cosine scores. Results include the note ID, original fields, both component scores, and the combined score, highest first.
+
+The default threshold is `0.85` and accepts values from `0` to `1`. Lower values return more candidates. The search skips subdecks and notes without usable text in both `Front` and `Back`. Related questions can have different answers, and paraphrases can fall below the threshold. Review matches yourself. The similarity tool is read-only. [Model card](https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2)
+
+## Tests
+
+Run `python -m unittest -v` from the repository. To include real AnkiConnect tests, open Anki and set `ANKI_LIVE_TEST=1` in the environment. The tests create uniquely named temporary decks and clean them up. Set `ANKI_SEMANTIC_TEST=1` to include real model comparisons. With both flags enabled, the suite also exercises semantic search through stdio against Anki.
+
+## Roadmap
+
+- Merge decks with semantic duplicate filtering.
+- Organize flashcards into topic-based subdecks using embeddings and clustering.
+- Cache existing note embeddings to speed up repeated searches.
+- Evaluate duplicate-detection quality and calibrate similarity thresholds.
