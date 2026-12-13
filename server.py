@@ -1,11 +1,14 @@
 from functools import wraps
+import hashlib
+import json
+from threading import Lock
 
 from mcp.server import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
-from pydantic import BaseModel, StrictBool
+from pydantic import BaseModel, StrictBool, StrictInt
 
 from anki_client import anki_request
-from semantic_client import calculate_similarities, plain_text
+from semantic_client import calculate_similarities, closest_matches, field_texts, plain_text
 
 
 class Flashcard(BaseModel):
@@ -14,6 +17,7 @@ class Flashcard(BaseModel):
 
 
 mcp = MCPServer("Anki MCP")
+merge_lock = Lock()
 
 
 def tool(func):
@@ -181,14 +185,13 @@ def find_similar_cards(deck: str, front: str, back: str, threshold: float = 0.85
     backs = []
     for note in search_cards(f"did:{deck_id(deck)}"):
         fields = note["fields"]
-        if "Front" not in fields or "Back" not in fields:
+        pair = field_texts(fields)
+        if pair is None:
             continue
-        raw_front, raw_back = fields["Front"]["value"], fields["Back"]["value"]
-        front_text, back_text = plain_text(raw_front), plain_text(raw_back)
-        if front_text and back_text:
-            cards.append({"note_id": note["noteId"], "front": raw_front, "back": raw_back})
-            fronts.append(front_text)
-            backs.append(back_text)
+        cards.append({"note_id": note["noteId"], "front": fields["Front"]["value"],
+                      "back": fields["Back"]["value"]})
+        fronts.append(pair[0])
+        backs.append(pair[1])
 
     matches = []
     for card, front_score, back_score in zip(
@@ -199,6 +202,122 @@ def find_similar_cards(deck: str, front: str, back: str, threshold: float = 0.85
             matches.append({**card, "front_similarity": front_score,
                             "back_similarity": back_score, "similarity": similarity})
     return sorted(matches, key=lambda card: card["similarity"], reverse=True)
+
+
+def deck_notes(deck: str, did: int) -> dict:
+    """Group only cards physically in this deck by note, excluding siblings elsewhere."""
+    config = anki_request("getDeckConfig", {"deck": deck})
+    if not config or config.get("dyn"):
+        raise ValueError("Merging requires regular decks.")
+    ids = sorted(anki_request("findCards", {"query": f"did:{did}"}))
+    notes = {}
+    for start in range(0, len(ids), 500):
+        batch = ids[start:start + 500]
+        cards = anki_request("cardsInfo", {
+            "cards": batch, "fields": ["cardId", "deckName", "note", "modelName", "fields"]
+        })
+        if sorted(card.get("cardId", 0) for card in cards) != batch:
+            raise RuntimeError("Incomplete card details. Run the preview again.")
+        for card in sorted(cards, key=lambda c: c["cardId"]):
+            if card["deckName"] != deck:
+                raise RuntimeError("Deck membership changed. Run the preview again.")
+            note = notes.setdefault(card["note"], {
+                "card_ids": [], "model": card["modelName"], "fields": card["fields"]
+            })
+            note["card_ids"].append(card["cardId"])
+    return notes
+
+
+def merge_snapshot(source: str, destination: str) -> tuple[dict, dict, str]:
+    source_id, destination_id = deck_id(source), deck_id(destination)
+    if source_id == destination_id:
+        raise ValueError("Choose two different decks.")
+    profile = anki_request("getActiveProfile")
+    targets = deck_notes(destination, destination_id)
+    sources = deck_notes(source, source_id)
+    state = [profile, source, source_id, sources, destination, destination_id, targets]
+    token = hashlib.sha256(json.dumps(state, sort_keys=True).encode()).hexdigest()
+    return sources, targets, token
+
+
+def comparable_notes(notes: dict) -> dict:
+    pairs = {}
+    for note_id, note in notes.items():
+        pair = field_texts(note["fields"])
+        if pair:
+            pairs[note_id] = pair
+    return pairs
+
+
+@tool
+def preview_deck_merge(source_deck: str, destination_deck: str,
+                       threshold: float = 0.85) -> dict[str, object]:
+    """Preview one exact deck against another without edits. Review matches and unchecked notes."""
+    if not 0 <= threshold <= 1:
+        raise ValueError("Threshold must be between 0 and 1.")
+    sources, targets, token = merge_snapshot(source_deck, destination_deck)
+    target_pairs = comparable_notes(targets)
+    source_pairs = comparable_notes(sources)
+    for shared in sources.keys() & targets.keys():
+        source_pairs.pop(shared, None)
+    matches = closest_matches(source_pairs, target_pairs, threshold)
+    counts = {"ready": 0, "potential_duplicate": 0, "shared_note": 0, "unchecked": 0}
+    entries = []
+    for note_id, note in sources.items():
+        entry = {"note_id": note_id, **note}
+        if note_id in targets:
+            status = "shared_note"
+            entry["destination_card_ids"] = targets[note_id]["card_ids"]
+        elif note_id in matches:
+            status = "potential_duplicate"
+            match = matches[note_id]
+            entry["match"] = {**match, **targets[match["note_id"]]}
+        elif note_id not in source_pairs or len(target_pairs) != len(targets):
+            status = "unchecked"
+        else:
+            status = "ready"
+        counts[status] += len(note["card_ids"])
+        entries.append({**entry, "status": status})
+    return {
+        "source_deck": source_deck, "destination_deck": destination_deck,
+        "preview_token": token, "threshold": threshold, "card_counts": counts,
+        "notes": entries, "unchecked_destination_note_ids": sorted(targets.keys() - target_pairs.keys()),
+    }
+
+
+@tool
+def merge_decks(source_deck: str, destination_deck: str, preview_token: str,
+                card_ids: list[StrictInt], confirm: StrictBool = False) -> dict[str, object]:
+    """Move only user-approved source card IDs from a current preview. Require explicit
+    confirmation, including specific approval for any flagged or unchecked cards.
+    Keep both decks and all unselected cards.
+    """
+    if confirm is not True:
+        raise ValueError("Explicit confirmation is required to move cards.")
+    required(preview_token, "Preview token")
+    if not card_ids or any(type(cid) is not int or cid <= 0 for cid in card_ids):
+        raise ValueError("Provide a nonempty list of positive card IDs.")
+    selected = set(card_ids)
+    if len(selected) != len(card_ids):
+        raise ValueError("Each card ID must appear only once.")
+
+    with merge_lock:
+        sources, _, token = merge_snapshot(source_deck, destination_deck)
+        if token != preview_token:
+            raise ValueError("Preview is stale or invalid. Preview both decks again.")
+        available = {cid for note in sources.values() for cid in note["card_ids"]}
+        if not selected <= available:
+            raise ValueError("Every approved card must belong to the exact source deck.")
+        # A timeout or partial failure can still leave cards moved. Never retry blindly.
+        try:
+            anki_request("changeDeck", {"cards": card_ids, "deck": destination_deck})
+            locations = anki_request("getDecks", {"cards": card_ids})
+        except RuntimeError as exc:
+            raise RuntimeError(f"Move outcome uncertain. Preview again before retrying. {exc}") from exc
+        if not isinstance(locations, dict) or set(locations.get(destination_deck, [])) != selected:
+            raise RuntimeError("Could not verify all selected cards moved. Preview again before retrying.")
+    return {"source_deck": source_deck, "destination_deck": destination_deck,
+            "moved": len(card_ids), "moved_card_ids": card_ids, "skipped": len(available - selected)}
 
 
 if __name__ == "__main__":

@@ -35,6 +35,14 @@ def plain_text(field: str) -> str:
     text = re.sub(r"\[sound:[^\]]+\]", " ", "".join(parser.parts), flags=re.I)
     return " ".join(text.split())
 
+
+def field_texts(fields: dict) -> tuple[str, str] | None:
+    """Return comparable front/back text, or None for unsupported notes."""
+    front = plain_text(fields.get("Front", {}).get("value", ""))
+    back = plain_text(fields.get("Back", {}).get("value", ""))
+    return (front, back) if front and back else None
+
+
 @lru_cache(maxsize=1)
 def get_model():
     try:
@@ -76,6 +84,45 @@ def calculate_similarities(
     query_embedding = embeddings[0]
     candidate_embeddings = embeddings[1:]
 
-    scores = candidate_embeddings @ query_embedding
+    scores = cosine_scores(candidate_embeddings, query_embedding).tolist()
+    return [1.0 if text == query else score for text, score in zip(candidates, scores, strict=True)]
 
-    return scores.clip(-1, 1).tolist()
+
+def cosine_scores(left, right):
+    """Dot products of normalized embeddings, bounded against float drift."""
+    return (left @ right.T).clip(-1, 1)
+
+
+def closest_matches(sources: dict, targets: dict, threshold: float) -> dict:
+    """Best qualifying destination per source, keyed by note ID."""
+    if not sources or not targets:
+        return {}
+
+    pairs = [*sources.values(), *targets.values()]
+    vectors = generate_embeddings([text for pair in pairs for text in pair])
+    fronts, backs = vectors[::2], vectors[1::2]
+    split = len(sources)
+    source_ids, target_ids = list(sources), list(targets)
+    exact = {pair: note_id for note_id, pair in targets.items()}
+    matches = {}
+    # Bound intermediate score matrices instead of allocating a full deck cross product.
+    for start in range(0, split, 64):
+        rows = slice(start, min(start + 64, split))
+        front_scores = cosine_scores(fronts[rows], fronts[split:])
+        back_scores = cosine_scores(backs[rows], backs[split:])
+        for row, note_id in enumerate(source_ids[rows]):
+            # Identical text must still match at threshold 1 despite float rounding.
+            if sources[note_id] in exact:
+                matches[note_id] = {"note_id": exact[sources[note_id]], "similarity": 1.0,
+                                    "front_similarity": 1.0, "back_similarity": 1.0}
+                continue
+            scores = (front_scores[row].astype(float) + back_scores[row]) / 2
+            best = int(scores.argmax())
+            if scores[best] >= threshold:
+                matches[note_id] = {
+                    "note_id": target_ids[best],
+                    "front_similarity": float(front_scores[row, best]),
+                    "back_similarity": float(back_scores[row, best]),
+                    "similarity": float(scores[best]),
+                }
+    return matches

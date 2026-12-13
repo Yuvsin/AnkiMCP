@@ -3,7 +3,7 @@ import sys
 import unittest
 from unittest.mock import Mock, patch
 
-from semantic_client import calculate_similarities, get_model, plain_text
+from semantic_client import calculate_similarities, closest_matches, get_model, plain_text
 from server import find_similar_cards
 
 
@@ -61,3 +61,14 @@ class SemanticTests(unittest.TestCase):
             "Why do operating systems use virtual memory?", query, "What is symmetric encryption?"])
         self.assertGreater(identical, 0.99)
         self.assertGreater(related, unrelated)
+
+    @unittest.skipUnless(os.getenv("ANKI_SEMANTIC_TEST") == "1", "requires optional model")
+    def test_merge_scores_across_batches(self):
+        pair = ("Why use virtual memory?", "To abstract physical memory.")
+        sources = dict.fromkeys(range(65), pair)
+        targets = {100: ("What is encryption?", "Encoding data to keep it secret."),
+                   101: ("What is virtual memory for?", "Abstracting physical memory.")}
+        matches = closest_matches(sources, targets, 0.5)
+        self.assertEqual(len(matches), len(sources))
+        self.assertEqual({m["note_id"] for m in matches.values()}, {101})
+        self.assertEqual(closest_matches({1: pair}, {2: pair}, 1)[1]["similarity"], 1)

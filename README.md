@@ -10,6 +10,7 @@ Anki MCP lets an LLM client search and edit a local Anki collection through Anki
 | Create flashcards | `add_card`, `add_cards` | Create Basic notes in an existing deck. Batch results preserve input order and report failed entries by zero-based index. |
 | Find and edit notes | `search_cards`, `update_card`, `delete_card` | Search using Anki query syntax. Update Front or Back by note ID. Confirmed deletion removes the note and all cards it generates. |
 | Check potential duplicates | `find_similar_cards` | Rank notes in one deck by similarity to a proposed front and back. Requires the semantic dependencies for comparisons. |
+| Combine decks | `preview_deck_merge`, `merge_decks` | Review possible duplicates and move selected cards between two existing decks. |
 | Check the connection to the server | `hello` | Return a greeting without contacting Anki. |
 
 ## Installation
@@ -57,6 +58,7 @@ Example requests for a connected client include:
 - “Which of my decks have ‘biology’ in the name?”
 - “Check whether my Physiology deck already covers this card: ‘What does insulin do?’ / ‘It lowers blood glucose.’ Show the closest matches.”
 - “Find the notes tagged `exam1` and show their fronts, backs, and note IDs.”
+- “Preview moving cards from Exam Prep to Physiology. Show me possible duplicates and anything you couldn't compare. Wait for my approval.”
 
 For PDF-based study, attach the PDF directly to a client that supports document and image analysis. For example, ask “Draft five cards from the diagram on page 3. Show me the cards, then add the ones I approve to Physiology.” The client reads the attachment and sends the selected fronts and backs to the card tools. The separate `pdf_client.read_pdf` utility extracts page text from local files in `documents/` and is available only from Python.
 
@@ -66,13 +68,28 @@ On the first comparison, Sentence Transformers downloads `sentence-transformers/
 
 The default threshold is `0.85` and accepts values from `0` to `1`. Lower values return more candidates. The search skips subdecks and notes without usable text in both `Front` and `Back`. Related questions can have different answers, and paraphrases can fall below the threshold. Review matches yourself. The similarity tool is read-only. [Model card](https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2)
 
+## Merge decks
+
+1. Call `preview_deck_merge` with `source_deck`, `destination_deck`, and optionally `threshold` (default `0.85`). Choose two regular decks. Only cards directly in each named deck are included.
+2. Review the card counts and source notes. Each note lists its source card IDs and one of the following statuses.
+
+   | Status | Meaning |
+   | --- | --- |
+   | `ready` | No destination match met the threshold, or the destination is empty. |
+   | `potential_duplicate` | The closest qualifying destination note is shown with its fields and scores. |
+   | `shared_note` | Another card from this same note is already in the destination. |
+   | `unchecked` | The source lacks comparable text, or some destination notes could not be checked and no match was found. |
+
+3. Call `merge_decks` with the same deck names, the returned `preview_token`, the specific `card_ids` you approve, and `confirm=true`. Include flagged or unchecked cards only after reviewing them. Both decks and all unselected cards remain in place.
+
+The preview is read-only. It uses the optional semantic model when both sides have comparable notes and checks source notes against the destination only. A note may generate several cards, so approve **card IDs** individually. Moving existing cards retains their IDs and review history. Changes to deck membership or note fields invalidate the preview. AnkiConnect checks and moves run as separate requests. If a move times out or cannot be verified, preview again before retrying.
+
 ## Tests
 
 Run `python -m unittest -v` from the repository. To include real AnkiConnect tests, open Anki and set `ANKI_LIVE_TEST=1` in the environment. The tests create uniquely named temporary decks and clean them up. Set `ANKI_SEMANTIC_TEST=1` to include real model comparisons. With both flags enabled, the suite also exercises semantic search through stdio against Anki.
 
 ## Roadmap
 
-- Merge decks with semantic duplicate filtering.
 - Organize flashcards into topic-based subdecks using embeddings and clustering.
 - Cache existing note embeddings to speed up repeated searches.
 - Evaluate duplicate-detection quality and calibrate similarity thresholds.

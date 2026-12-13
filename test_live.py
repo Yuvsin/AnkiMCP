@@ -42,7 +42,8 @@ class LiveTools(unittest.IsolatedAsyncioTestCase):
         listed = {t.name for t in (await self.client.list_tools()).tools}
         self.assertEqual(listed, {"hello", "list_decks", "create_deck", "delete_deck",
                                  "add_card", "add_cards", "search_decks", "search_cards",
-                                 "update_card", "delete_card", "find_similar_cards"})
+                                 "update_card", "delete_card", "find_similar_cards",
+                                 "preview_deck_merge", "merge_decks"})
         self.assertEqual(await self.call("hello", name="Anki"), "Hello, Anki!")
         self.assertIn(name, await self.call("list_decks"))
         self.assertEqual(await self.call("search_decks", query=name.lower()), [name])
@@ -83,3 +84,68 @@ class LiveTools(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([m["note_id"] for m in matches], [note])
         self.assertGreater(matches[0]["similarity"], 0.99)
         self.assertEqual(matches[0]["front"], card["front"])
+
+    @unittest.skipUnless(os.getenv("ANKI_SEMANTIC_TEST") == "1", "requires optional model")
+    async def test_merge_preview(self):
+        await self.in_temp_deck(self.exercise_preview)
+
+    async def exercise_preview(self):
+        destination = self.name + "::destination"
+        await self.call("create_deck", name=destination)
+        front = self.name + " What is photosynthesis?"
+        back = "Plants use sunlight to make sugar."
+        source = await self.call("add_card", deck=self.name, front=front, back=back)
+        target = anki_request("addNote", {"note": {
+            "deckName": destination, "modelName": "Basic",
+            "fields": {"Front": "<b>" + front + "</b>", "Back": back},
+            "options": {"allowDuplicate": True},
+        }})
+        other = await self.call("add_card", deck=self.name, front=self.name + " Define RAM",
+                                back="Random access memory.")
+        args = {"source_deck": self.name, "destination_deck": destination}
+        preview = await self.call("preview_deck_merge", **args)
+        notes = {entry["note_id"]: entry for entry in preview["notes"]}
+        self.assertEqual(set(notes), {source, other})
+        self.assertEqual(notes[other]["status"], "ready")
+        self.assertEqual(notes[source]["match"]["note_id"], target)
+        self.assertGreater(notes[source]["match"]["similarity"], 0.99)
+        self.assertEqual(preview["card_counts"]["potential_duplicate"], 1)
+        self.assertEqual(set(anki_request("findNotes", {"query": f"did:{self.deck_id}"})), {source, other})
+        moved = await self.call("merge_decks", **args, preview_token=preview["preview_token"],
+                                card_ids=notes[other]["card_ids"], confirm=True)
+        self.assertEqual((moved["moved"], moved["skipped"]), (1, 1))
+        self.assertEqual(anki_request("findNotes", {"query": f"did:{self.deck_id}"}), [source])
+
+    async def test_confirmed_move(self):
+        await self.in_temp_deck(self.exercise_move)
+
+    async def exercise_move(self):
+        destination = self.name + "::destination"
+        await self.call("create_deck", name=destination)
+        note = await self.call("add_card", deck=self.name, front=self.name + " Q", back="A")
+        args = {"source_deck": self.name, "destination_deck": destination}
+        preview = await self.call("preview_deck_merge", **args)
+        ids = preview["notes"][0]["card_ids"]
+        move = {**args, "preview_token": preview["preview_token"], "card_ids": ids}
+        denied = await self.client.call_tool("merge_decks", move)
+        self.assertTrue(denied.is_error)
+        await self.call("update_card", note_id=note, back="Changed")
+        stale = await self.client.call_tool("merge_decks", {**move, "confirm": True})
+        self.assertTrue(stale.is_error)
+        self.assertIn("stale", stale.content[0].text)
+        self.assertEqual(anki_request("getDecks", {"cards": ids}), {self.name: ids})
+        # A manual reschedule creates a history entry without recording a study session.
+        anki_request("setDueDate", {"cards": ids, "days": "7"})
+        history = anki_request("getReviewsOfCards", {"cards": ids})
+        self.assertTrue(history[str(ids[0])])
+        details = {"cards": ids, "fields": ["cardId", "note", "due", "interval", "queue",
+                                            "type", "reps", "lapses", "factor"]}
+        before = anki_request("cardsInfo", details)
+        move["preview_token"] = (await self.call("preview_deck_merge", **args))["preview_token"]
+        result = await self.call("merge_decks", **move, confirm=True)
+        self.assertEqual(result["moved_card_ids"], ids)
+        self.assertEqual(anki_request("cardsInfo", details), before)
+        self.assertEqual(anki_request("getReviewsOfCards", {"cards": ids}), history)
+        self.assertEqual(anki_request("getDecks", {"cards": ids}), {destination: ids})
+        self.assertIn(self.name, await self.call("list_decks"))
+        self.assertTrue((await self.client.call_tool("merge_decks", {**move, "confirm": True})).is_error)
