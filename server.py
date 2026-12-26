@@ -1,14 +1,17 @@
+from collections import OrderedDict
 from functools import wraps
 import hashlib
 import json
 from threading import Lock
+import unicodedata
+from uuid import uuid4
 
 from mcp.server import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import BaseModel, StrictBool, StrictInt
 
 from anki_client import anki_request
-from semantic_client import calculate_similarities, closest_matches, field_texts, plain_text
+from semantic_client import calculate_similarities, closest_matches, field_texts, plain_text, topic_groups
 
 
 class Flashcard(BaseModel):
@@ -16,8 +19,15 @@ class Flashcard(BaseModel):
     back: str
 
 
+class TopicSelection(BaseModel, extra="forbid"):
+    group_id: StrictInt
+    name: str
+
+
 mcp = MCPServer("Anki MCP")
-merge_lock = Lock()
+move_lock = Lock()
+# Keep only snapshot hashes and card IDs for the last few previews in this server.
+organization_plans = OrderedDict()
 
 
 def tool(func):
@@ -208,7 +218,7 @@ def deck_notes(deck: str, did: int) -> dict:
     """Group only cards physically in this deck by note, excluding siblings elsewhere."""
     config = anki_request("getDeckConfig", {"deck": deck})
     if not config or config.get("dyn"):
-        raise ValueError("Merging requires regular decks.")
+        raise ValueError("Choose a regular deck for this operation.")
     ids = sorted(anki_request("findCards", {"query": f"did:{did}"}))
     notes = {}
     for start in range(0, len(ids), 500):
@@ -301,7 +311,7 @@ def merge_decks(source_deck: str, destination_deck: str, preview_token: str,
     if len(selected) != len(card_ids):
         raise ValueError("Each card ID must appear only once.")
 
-    with merge_lock:
+    with move_lock:
         sources, _, token = merge_snapshot(source_deck, destination_deck)
         if token != preview_token:
             raise ValueError("Preview is stale or invalid. Preview both decks again.")
@@ -311,13 +321,135 @@ def merge_decks(source_deck: str, destination_deck: str, preview_token: str,
         # A timeout or partial failure can still leave cards moved. Never retry blindly.
         try:
             anki_request("changeDeck", {"cards": card_ids, "deck": destination_deck})
-            locations = anki_request("getDecks", {"cards": card_ids})
+            verify_card_deck(card_ids, destination_deck)
         except RuntimeError as exc:
             raise RuntimeError(f"Move outcome uncertain. Preview again before retrying. {exc}") from exc
-        if not isinstance(locations, dict) or set(locations.get(destination_deck, [])) != selected:
-            raise RuntimeError("Could not verify all selected cards moved. Preview again before retrying.")
     return {"source_deck": source_deck, "destination_deck": destination_deck,
             "moved": len(card_ids), "moved_card_ids": card_ids, "skipped": len(available - selected)}
+
+
+def organization_snapshot(deck: str) -> tuple[dict, dict, str, str, int]:
+    required(deck, "Deck")
+    profile = anki_request("getActiveProfile")
+    decks = anki_request("deckNamesAndIds")
+    if deck not in decks:
+        raise ValueError(f"Deck does not exist: {deck}")
+    children = {name: did for name, did in decks.items() if name.startswith(deck + "::")}
+    notes = deck_notes(deck, decks[deck])
+    state = [profile, deck, decks[deck], children, notes]
+    fingerprint = hashlib.sha256(json.dumps(state, sort_keys=True).encode()).hexdigest()
+    return notes, children, fingerprint, profile, decks[deck]
+
+
+@tool
+def preview_deck_organization(deck: str, threshold: float = 0.45) -> dict[str, object]:
+    """Group direct cards by topic without editing Anki. Suggest a short subdeck name
+    for each group from its notes and show the proposed groups for user approval.
+    Higher thresholds produce tighter groups. Leave ungrouped notes in place.
+    """
+    if not 0 <= threshold < 1:
+        raise ValueError("Topic threshold must be at least 0 and less than 1.")
+    notes, children, fingerprint, _, _ = organization_snapshot(deck)
+    pairs = comparable_notes(notes)
+    groups = []
+    grouped = set()
+    for index, members in enumerate(topic_groups(pairs, threshold), start=1):
+        grouped.update(members)
+        groups.append({
+            "group_id": index,
+            "card_ids": [cid for nid in members for cid in notes[nid]["card_ids"]],
+            "notes": [{"note_id": nid, "front": pairs[nid][0], "back": pairs[nid][1]}
+                      for nid in members],
+        })
+    ungrouped = [
+        {"note_id": nid, "card_ids": note["card_ids"],
+         "reason": "isolated" if nid in pairs else "missing_front_or_back_text"}
+        for nid, note in notes.items() if nid not in grouped
+    ]
+    token = uuid4().hex
+    if groups:
+        plans = {group["group_id"]: tuple(group["card_ids"]) for group in groups}
+        with move_lock:
+            organization_plans[token] = (fingerprint, plans)
+            if len(organization_plans) > 8:
+                organization_plans.popitem(last=False)
+    return {
+        "deck": deck, "threshold": threshold, "preview_token": token if groups else None,
+        "existing_subdecks": sorted(children), "groups": groups, "ungrouped": ungrouped,
+        "grouped_cards": sum(len(group["card_ids"]) for group in groups),
+        "ungrouped_cards": sum(len(note["card_ids"]) for note in ungrouped),
+    }
+
+
+def verify_card_deck(ids: list[int], deck: str):
+    locations = anki_request("getDecks", {"cards": ids})
+    if not isinstance(locations, dict) or set(locations.get(deck, [])) != set(ids):
+        raise RuntimeError(f"Could not verify all selected cards in {deck}.")
+
+
+def organization_moves(deck: str, selections: list[TopicSelection], plans: dict,
+                       children: dict) -> dict[str, list[int]]:
+    """Validate every selection before creating the first subdeck."""
+    used_names = {unicodedata.normalize("NFC", name).casefold() for name in children}
+    moves = {}
+    selected = set()
+    for selection in selections:
+        name = required(selection.name, "Subdeck name")
+        if name != name.strip() or not name.isprintable() or ':' in name or '"' in name:
+            raise ValueError("Use a single subdeck name without colons, quotes or surrounding spaces.")
+        destination = deck + "::" + unicodedata.normalize("NFC", name)
+        if destination.casefold() in used_names:
+            raise ValueError(f"Choose a unique new subdeck name: {destination}")
+        if selection.group_id not in plans or selection.group_id in selected:
+            raise ValueError("Select each group at most once using its preview group ID.")
+        selected.add(selection.group_id)
+        used_names.add(destination.casefold())
+        moves[destination] = list(plans[selection.group_id])
+    return moves
+
+
+@tool
+def organize_deck(deck: str, preview_token: str, groups: list[TopicSelection],
+                  confirm: StrictBool = False) -> dict[str, object]:
+    """After explicit approval, move each selected preview group into a new child deck.
+    Supply group_id and the approved short name for each group. Omit groups to leave in place.
+    """
+    if confirm is not True:
+        raise ValueError("Explicit confirmation is required to organize a deck.")
+    if not groups:
+        raise ValueError("Select at least one preview group.")
+    with move_lock:
+        if preview_token not in organization_plans:
+            raise ValueError("Unknown or expired preview. Preview the deck again.")
+        expected, plans = organization_plans[preview_token]
+        notes, children, fingerprint, profile, did = organization_snapshot(deck)
+        if fingerprint != expected:
+            raise ValueError("Preview is stale. Preview the deck again.")
+        moves = organization_moves(deck, groups, plans, children)
+        del organization_plans[preview_token]
+        completed = []
+        for destination, ids in moves.items():
+            try:
+                decks = anki_request("deckNamesAndIds")
+                if anki_request("getActiveProfile") != profile or decks.get(deck) != did:
+                    raise RuntimeError("Source deck or profile changed.")
+                if destination.casefold() in {name.casefold() for name in decks}:
+                    raise RuntimeError("The proposed subdeck already exists.")
+                new_id = create_deck(destination)
+                if new_id in decks.values() or deck_id(destination) != new_id:
+                    raise RuntimeError("Could not verify the new subdeck.")
+                verify_card_deck(ids, deck)
+                anki_request("changeDeck", {"cards": ids, "deck": destination})
+                verify_card_deck(ids, destination)
+            except (ValueError, RuntimeError) as exc:
+                raise RuntimeError(
+                    f"Stopped at {destination}. Verified subdecks: {completed}. "
+                    f"Check for partial changes and preview again. {exc}"
+                ) from exc
+            completed.append(destination)
+    moved = sum(len(ids) for ids in moves.values())
+    total = sum(len(note["card_ids"]) for note in notes.values())
+    return {"deck": deck, "moved": moved, "skipped": total - moved, "subdecks": moves}
 
 
 if __name__ == "__main__":

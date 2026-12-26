@@ -40,7 +40,7 @@ class ClientTests(unittest.TestCase):
     def test_core_import(self):
         subprocess.run([sys.executable, "-c",
                         "import sys; sys.modules.update(dict.fromkeys("
-                        "['sentence_transformers', 'torch', 'pypdf'])); import server; "
+                        "['sentence_transformers', 'torch', 'sklearn', 'pypdf'])); import server; "
                         "assert server.hello('Sam') == 'Hello, Sam!'"], check=True,
                        cwd=Path(__file__).parent)
 

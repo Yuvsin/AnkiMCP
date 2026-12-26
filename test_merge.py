@@ -9,7 +9,7 @@ def card(cid, nid, deck, front="Q"):
             "fields": {"Front": {"value": front}, "Back": {"value": "A"}}}
 
 
-class MergeTests(unittest.TestCase):
+class DeckFixture(unittest.TestCase):
     def setUp(self):
         self.cards = {1: card(1, 10, "Source"), 2: card(2, 10, "Source"),
                       3: card(3, 10, "Source::Child"), 4: card(4, 20, "Source", "<br>")}
@@ -19,7 +19,11 @@ class MergeTests(unittest.TestCase):
 
     def respond(self, action, params=None):
         if action == "deckNamesAndIds":
-            return self.decks
+            return self.decks.copy()
+        if action == "createDeck":
+            did = max(self.decks.values()) + 1
+            self.decks[params["deck"]] = did
+            return did
         if action == "getActiveProfile":
             return self.profile
         if action == "getDeckConfig":
@@ -40,6 +44,8 @@ class MergeTests(unittest.TestCase):
             return locations
         self.fail(f"Unexpected action: {action}")
 
+
+class MergeTests(DeckFixture):
     def preview(self):
         return server.preview_deck_merge("Source", "Destination")
 

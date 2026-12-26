@@ -43,7 +43,8 @@ class LiveTools(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(listed, {"hello", "list_decks", "create_deck", "delete_deck",
                                  "add_card", "add_cards", "search_decks", "search_cards",
                                  "update_card", "delete_card", "find_similar_cards",
-                                 "preview_deck_merge", "merge_decks"})
+                                 "preview_deck_merge", "merge_decks",
+                                 "preview_deck_organization", "organize_deck"})
         self.assertEqual(await self.call("hello", name="Anki"), "Hello, Anki!")
         self.assertIn(name, await self.call("list_decks"))
         self.assertEqual(await self.call("search_decks", query=name.lower()), [name])
@@ -118,6 +119,78 @@ class LiveTools(unittest.IsolatedAsyncioTestCase):
 
     async def test_confirmed_move(self):
         await self.in_temp_deck(self.exercise_move)
+
+    @unittest.skipUnless(os.getenv("ANKI_SEMANTIC_TEST") == "1", "requires optional model")
+    async def test_organization(self):
+        await self.in_temp_deck(self.exercise_organization)
+
+    async def exercise_organization(self):
+        empty = await self.call("preview_deck_organization", deck=self.name)
+        self.assertEqual(empty["groups"], [])
+        child = self.name + "::Existing"
+        child_id = await self.call("create_deck", name=child)
+        child_note = await self.call("add_card", deck=child, front=self.name + " child", back="untouched")
+        examples = [
+            ("Where does <b>photosynthesis</b> occur?", "Plants carry out photosynthesis in chloroplasts."),
+            ("What powers photosynthesis?", "Plants use sunlight to make sugar during photosynthesis."),
+            ("Which gas do plants absorb during photosynthesis?", "Photosynthesis consumes carbon dioxide."),
+            ("What is a TCP handshake?", "TCP establishes a network connection with SYN, SYN-ACK and ACK."),
+            ("How does TCP handle packet loss?", "TCP retransmits missing packets across the network."),
+            ("What does TCP guarantee?", "TCP delivers network packets reliably and in order."),
+            ("Who wrote Hamlet?", "William Shakespeare."),
+        ]
+        ids = []
+        for front, back in examples:
+            nid = anki_request("addNote", {"note": {
+                "deckName": self.name, "modelName": "Basic", "options": {"allowDuplicate": True},
+                "fields": {"Front": front, "Back": back},
+            }})
+            ids.append(nid)
+        query = {"query": f"did:{self.deck_id}"}
+        before = sorted(anki_request("findCards", query))
+        preview = await self.call("preview_deck_organization", deck=self.name)
+        members = [{note["note_id"] for note in group["notes"]} for group in preview["groups"]]
+        self.assertCountEqual(members, [set(ids[:3]), set(ids[3:6])])
+        self.assertEqual([n["note_id"] for n in preview["ungrouped"]], [ids[6]])
+        self.assertEqual(preview["grouped_cards"], 6)
+        self.assertEqual(preview["existing_subdecks"], [child])
+        self.assertEqual(sorted(anki_request("findCards", query)), before)
+        self.assertCountEqual(await self.call("search_decks", query=self.name), [self.name, child])
+
+        selections = []
+        expected = {}
+        for group in preview["groups"]:
+            name = "Photosynthesis" if group["notes"][0]["note_id"] in ids[:3] else "TCP"
+            selections.append({"group_id": group["group_id"], "name": name})
+            expected[self.name + "::" + name] = group["card_ids"]
+        move = {"deck": self.name, "preview_token": preview["preview_token"], "groups": selections}
+        self.assertTrue((await self.client.call_tool("organize_deck", move)).is_error)
+        move["confirm"] = True
+        await self.call("update_card", note_id=ids[-1], back="Shakespeare")
+        stale = await self.client.call_tool("organize_deck", move)
+        self.assertTrue(stale.is_error)
+        self.assertIn("stale", stale.content[0].text)
+        self.assertCountEqual(await self.call("search_decks", query=self.name), [self.name, child])
+        refreshed = await self.call("preview_deck_organization", deck=self.name)
+        self.assertEqual(refreshed["groups"], preview["groups"])
+        move["preview_token"] = refreshed["preview_token"]
+        reviewed = [preview["groups"][0]["card_ids"][0]]
+        anki_request("setDueDate", {"cards": reviewed, "days": "7"})
+        history = anki_request("getReviewsOfCards", {"cards": reviewed})
+        self.assertTrue(history[str(reviewed[0])])
+        details = {"cards": before, "fields": ["cardId", "note", "due", "interval", "queue",
+                                               "type", "reps", "lapses", "factor"]}
+        schedule = anki_request("cardsInfo", details)
+        result = await self.call("organize_deck", **move)
+        self.assertEqual(result["subdecks"], expected)
+        self.assertEqual((result["moved"], result["skipped"]), (6, 1))
+        for destination, cards in expected.items():
+            self.assertEqual(anki_request("getDecks", {"cards": cards}), {destination: cards})
+        self.assertEqual(anki_request("findNotes", query), [ids[-1]])
+        self.assertEqual(anki_request("findNotes", {"query": f"did:{child_id}"}), [child_note])
+        self.assertEqual(anki_request("cardsInfo", details), schedule)
+        self.assertEqual(anki_request("getReviewsOfCards", {"cards": reviewed}), history)
+        self.assertTrue((await self.client.call_tool("organize_deck", move)).is_error)
 
     async def exercise_move(self):
         destination = self.name + "::destination"

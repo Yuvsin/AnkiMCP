@@ -93,6 +93,30 @@ def cosine_scores(left, right):
     return (left @ right.T).clip(-1, 1)
 
 
+def topic_groups(pairs: dict[int, tuple[str, str]], threshold: float) -> list[list[int]]:
+    """Cluster notes by average cosine similarity, leaving isolated notes ungrouped."""
+    if len(pairs) < 2:
+        return []
+    try:
+        from sklearn.cluster import AgglomerativeClustering
+    except ImportError as exc:
+        raise RuntimeError(
+            "Topic clustering requires optional dependencies. "
+            "Run: pip install -r requirements-semantic.txt"
+        ) from exc
+
+    vectors = generate_embeddings([text for pair in pairs.values() for text in pair])
+    # Cosine normalizes the sum, giving each normalized side equal weight.
+    topics = vectors[::2] + vectors[1::2]
+    model = AgglomerativeClustering(
+        n_clusters=None, metric="cosine", linkage="average", distance_threshold=1 - threshold
+    )
+    groups = {}
+    for note_id, label in zip(pairs, model.fit_predict(topics), strict=True):
+        groups.setdefault(label, []).append(note_id)
+    return [group for group in groups.values() if len(group) >= 2]
+
+
 def closest_matches(sources: dict, targets: dict, threshold: float) -> dict:
     """Best qualifying destination per source, keyed by note ID."""
     if not sources or not targets:

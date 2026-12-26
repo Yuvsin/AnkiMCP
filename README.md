@@ -11,6 +11,7 @@ Anki MCP lets an LLM client search and edit a local Anki collection through Anki
 | Find and edit notes | `search_cards`, `update_card`, `delete_card` | Search using Anki query syntax. Update Front or Back by note ID. Confirmed deletion removes the note and all cards it generates. |
 | Check potential duplicates | `find_similar_cards` | Rank notes in one deck by similarity to a proposed front and back. Requires the semantic dependencies for comparisons. |
 | Combine decks | `preview_deck_merge`, `merge_decks` | Review possible duplicates and move selected cards between two existing decks. |
+| Organize by topic | `preview_deck_organization`, `organize_deck` | Review topic groups and move approved groups into new subdecks. |
 | Check the connection to the server | `hello` | Return a greeting without contacting Anki. |
 
 ## Installation
@@ -30,7 +31,7 @@ Anki MCP lets an LLM client search and edit a local Anki collection through Anki
    python -m pip install -r requirements.txt
    ```
 
-4. For semantic comparisons, also run `python -m pip install -r requirements-semantic.txt`. This installs Sentence Transformers and its PyTorch dependency. The standalone PDF utility has its own optional installation, `python -m pip install -r requirements-pdf.txt`.
+4. For semantic comparisons and topic grouping, run `python -m pip install -r requirements-semantic.txt`. This installs Sentence Transformers, PyTorch, and scikit-learn. The standalone PDF utility has its own optional installation, `python -m pip install -r requirements-pdf.txt`.
 
 ## Run and inspect
 
@@ -59,6 +60,7 @@ Example requests for a connected client include:
 - “Check whether my Physiology deck already covers this card: ‘What does insulin do?’ / ‘It lowers blood glucose.’ Show the closest matches.”
 - “Find the notes tagged `exam1` and show their fronts, backs, and note IDs.”
 - “Preview moving cards from Exam Prep to Physiology. Show me possible duplicates and anything you couldn't compare. Wait for my approval.”
+- “Group my Biology cards by topic. Suggest subdeck names and show me the cards in each group before moving anything.”
 
 For PDF-based study, attach the PDF directly to a client that supports document and image analysis. For example, ask “Draft five cards from the diagram on page 3. Show me the cards, then add the ones I approve to Physiology.” The client reads the attachment and sends the selected fronts and backs to the card tools. The separate `pdf_client.read_pdf` utility extracts page text from local files in `documents/` and is available only from Python.
 
@@ -84,12 +86,21 @@ The default threshold is `0.85` and accepts values from `0` to `1`. Lower values
 
 The preview is read-only. It uses the optional semantic model when both sides have comparable notes and checks source notes against the destination only. A note may generate several cards, so approve **card IDs** individually. Moving existing cards retains their IDs and review history. Changes to deck membership or note fields invalidate the preview. AnkiConnect checks and moves run as separate requests. If a move times out or cannot be verified, preview again before retrying.
 
+## Organize a deck by topic
+
+1. Call `preview_deck_organization` with a regular `deck` and an optional `threshold` (default `0.45`, range `0 ≤ threshold < 1`). The preview reads only cards directly in that deck. It returns groups with note text and card IDs, plus ungrouped notes and the reason each was skipped.
+2. Ask the connected LLM to suggest a short name for each group. Review the contents and choose which groups to move. Higher thresholds produce tighter groups. Preview again with a different threshold if needed.
+3. Call `organize_deck` with the same `deck`, the returned `preview_token`, and `confirm=true`. For example, `groups=[{"group_id": 2, "name": "Photosynthesis"}]` moves all cards in group 2 into a new `Biology::Photosynthesis` subdeck when the source is `Biology`. Each name must be unique and one level deep.
+
+The server embeds Front and Back locally, combines their vectors, and groups notes by average cosine similarity using hierarchical clustering. Each group contains at least two notes. Isolated notes, notes missing usable text on either side, and unselected groups stay in the parent. Existing subdecks keep their cards.
+
+Use the same server session for both calls. It remembers up to eight actionable previews. Changes to the source cards, note fields, or subdeck names require a fresh preview. Moves are verified one group at a time. If an operation stops midway, check the reported subdecks and preview again before retrying.
+
 ## Tests
 
-Run `python -m unittest -v` from the repository. To include real AnkiConnect tests, open Anki and set `ANKI_LIVE_TEST=1` in the environment. The tests create uniquely named temporary decks and clean them up. Set `ANKI_SEMANTIC_TEST=1` to include real model comparisons. With both flags enabled, the suite also exercises semantic search through stdio against Anki.
+Run `python -m unittest -v` from the repository. To include real AnkiConnect tests, open Anki and set `ANKI_LIVE_TEST=1` in the environment. The tests create uniquely named temporary decks and clean them up. Set `ANKI_SEMANTIC_TEST=1` to include real model comparisons. With both flags enabled, the suite exercises semantic search, merging, and topic organization through stdio against Anki.
 
 ## Roadmap
 
-- Organize flashcards into topic-based subdecks using embeddings and clustering.
 - Cache existing note embeddings to speed up repeated searches.
 - Evaluate duplicate-detection quality and calibrate similarity thresholds.
