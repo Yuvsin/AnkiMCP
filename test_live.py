@@ -2,6 +2,7 @@
 import os
 from pathlib import Path
 import sys
+import tempfile
 import unittest
 from uuid import uuid4
 
@@ -15,9 +16,11 @@ class LiveTools(unittest.IsolatedAsyncioTestCase):
     async def in_temp_deck(self, workflow):
         self.name = "AnkiMCPtest" + uuid4().hex
         self.assertNotIn(self.name, anki_request("deckNames"))
+        tmp = self.enterContext(tempfile.TemporaryDirectory())
         params = StdioServerParameters(command=sys.executable,
                                        args=[str(Path(__file__).with_name("server.py"))],
-                                       env={"HF_HUB_OFFLINE": os.getenv("HF_HUB_OFFLINE", "0")})
+                                       env={"HF_HUB_OFFLINE": os.getenv("HF_HUB_OFFLINE", "0"),
+                                            "ANKIMCP_HISTORY_PATH": str(Path(tmp) / "history.sqlite3")})
         self.addCleanup(self.cleanup_deck)
         async with Client(params) as self.client:
             self.deck_id = await self.call("create_deck", name=self.name)
@@ -44,7 +47,8 @@ class LiveTools(unittest.IsolatedAsyncioTestCase):
                                  "add_card", "add_cards", "search_decks", "search_cards",
                                  "update_card", "delete_card", "find_similar_cards",
                                  "preview_deck_merge", "merge_decks",
-                                 "preview_deck_organization", "organize_deck"})
+                                 "preview_deck_organization", "organize_deck", "get_operation_history",
+                                 "preview_undo", "undo_operation", "redo_operation"})
         self.assertEqual(await self.call("hello", name="Anki"), "Hello, Anki!")
         self.assertIn(name, await self.call("list_decks"))
         self.assertEqual(await self.call("search_decks", query=name.lower()), [name])
@@ -63,11 +67,68 @@ class LiveTools(unittest.IsolatedAsyncioTestCase):
         notes = await self.call("search_cards", query=f"nid:{note}")
         self.assertEqual(notes[0]["fields"]["Back"]["value"], "Updated answer")
         self.assertIn("confirmation", (await self.call("delete_card", note_id=note)).lower())
-        await self.call("delete_card", note_id=note, confirm=True)
+        await self.call("delete_card", note_id=note, confirm=True, permanent=True)
         self.assertEqual(await self.call("search_cards", query=f"nid:{note}"), [])
         self.assertIn("confirmation", (await self.call("delete_deck", deck=name)).lower())
-        await self.call("delete_deck", deck=name, confirm=True)
+        await self.call("delete_deck", deck=name, confirm=True, permanent=True)
         self.assertNotIn(name, await self.call("list_decks"))
+        self.assertEqual((await self.call("get_operation_history"))[0]["status"], "permanent")
+
+    async def undo_latest(self, action):
+        latest = (await self.call("get_operation_history", limit=1))[0]
+        self.assertEqual(latest["action"], action)
+        oid = latest["operation_id"]
+        await self.call("preview_undo", operation_id=oid)
+        denied = await self.client.call_tool("undo_operation", {"operation_id": oid})
+        self.assertTrue(denied.is_error)
+        result = await self.call("undo_operation", operation_id=oid, confirm=True)
+        self.assertEqual(result["status"], "undone")
+        return oid
+
+    async def redo(self, oid):
+        await self.call("preview_undo", operation_id=oid, redo=True)
+        result = await self.call("redo_operation", operation_id=oid, confirm=True)
+        self.assertEqual(result["status"], "applied")
+
+    async def test_history(self):
+        await self.in_temp_deck(self.exercise_history)
+
+    async def exercise_history(self):
+        oid = await self.undo_latest("create_deck")
+        self.assertNotIn(self.name, await self.call("list_decks"))
+        await self.redo(oid)
+        first = {"front": self.name + " Q", "back": "Initial"}
+        nid = await self.call("add_card", deck=self.name, **first)
+        cards = anki_request("notesInfo", {"notes": [nid]})[0]["cards"]
+        oid = await self.undo_latest("add_card")
+        self.assertEqual(anki_request("areSuspended", {"cards": cards}), [True])
+        await self.redo(oid)
+        self.assertEqual(anki_request("areSuspended", {"cards": cards}), [False])
+        await self.call("update_card", note_id=nid, back="Revised")
+        oid = await self.undo_latest("update_card")
+        self.assertEqual(anki_request("notesInfo", {"notes": [nid]})[0]["fields"]["Back"]["value"], "Initial")
+        await self.redo(oid)
+        self.assertEqual(anki_request("notesInfo", {"notes": [nid]})[0]["fields"]["Back"]["value"], "Revised")
+        anki_request("updateNoteFields", {"note": {"id": nid, "fields": {"Back": "Manual edit"}}})
+        blocked = await self.client.call_tool("undo_operation", {"operation_id": oid, "confirm": True})
+        self.assertTrue(blocked.is_error)
+        self.assertIn("changed", blocked.content[0].text)
+        batch = await self.call("add_cards", deck=self.name, cards=[
+            first, {"front": self.name + " B", "back": "b"}, {"front": self.name + " C", "back": "c"}])
+        self.assertEqual(batch["failed"], 1)
+        others = [n["cards"][0] for n in anki_request("notesInfo", {"notes": batch["note_ids"][1:]})]
+        oid = await self.undo_latest("add_cards")
+        self.assertEqual(anki_request("areSuspended", {"cards": cards + others}), [False, True, True])
+        await self.redo(oid)
+        await self.call("delete_card", note_id=nid, confirm=True)
+        oid = await self.undo_latest("delete_card")
+        self.assertEqual(anki_request("areSuspended", {"cards": cards}), [False])
+        await self.redo(oid)
+        await self.call("delete_deck", deck=self.name, confirm=True)
+        oid = await self.undo_latest("delete_deck")
+        self.assertEqual(anki_request("areSuspended", {"cards": cards + others}), [True, False, False])
+        await self.redo(oid)
+        self.assertEqual(anki_request("areSuspended", {"cards": cards + others}), [True, True, True])
 
     @unittest.skipUnless(os.getenv("ANKI_SEMANTIC_TEST") == "1", "set ANKI_SEMANTIC_TEST=1 for model")
     async def test_semantic(self):
@@ -191,6 +252,13 @@ class LiveTools(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(anki_request("cardsInfo", details), schedule)
         self.assertEqual(anki_request("getReviewsOfCards", {"cards": reviewed}), history)
         self.assertTrue((await self.client.call_tool("organize_deck", move)).is_error)
+        oid = await self.undo_latest("organize_deck")
+        self.assertEqual(sorted(anki_request("findCards", query)), before)
+        await self.redo(oid)
+        for destination, cards in expected.items():
+            self.assertEqual(anki_request("getDecks", {"cards": cards}), {destination: cards})
+        self.assertEqual(anki_request("cardsInfo", details), schedule)
+        self.assertEqual(anki_request("getReviewsOfCards", {"cards": reviewed}), history)
 
     async def exercise_move(self):
         destination = self.name + "::destination"
@@ -222,3 +290,8 @@ class LiveTools(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(anki_request("getDecks", {"cards": ids}), {destination: ids})
         self.assertIn(self.name, await self.call("list_decks"))
         self.assertTrue((await self.client.call_tool("merge_decks", {**move, "confirm": True})).is_error)
+        oid = await self.undo_latest("merge_decks")
+        self.assertEqual(anki_request("getDecks", {"cards": ids}), {self.name: ids})
+        await self.redo(oid)
+        self.assertEqual(anki_request("getDecks", {"cards": ids}), {destination: ids})
+        self.assertEqual(anki_request("getReviewsOfCards", {"cards": ids}), history)

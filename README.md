@@ -6,9 +6,10 @@ Anki MCP lets an LLM client search and edit a local Anki collection through Anki
 
 | Task | Tools | Behavior |
 | --- | --- | --- |
-| Manage decks | `list_decks`, `search_decks`, `create_deck`, `delete_deck` | Search names by substring. Deleting a deck includes its subdecks and cards and requires confirmation. |
+| Manage decks | `list_decks`, `search_decks`, `create_deck`, `delete_deck` | Search names by substring. Confirmed deletion suspends cards in the deck and its subdecks by default. |
 | Create flashcards | `add_card`, `add_cards` | Create Basic notes in an existing deck. Batch results preserve input order and report failed entries by zero-based index. |
-| Find and edit notes | `search_cards`, `update_card`, `delete_card` | Search using Anki query syntax. Update Front or Back by note ID. Confirmed deletion removes the note and all cards it generates. |
+| Find and edit notes | `search_cards`, `update_card`, `delete_card` | Search using Anki query syntax. Update Front or Back by note ID. Confirmed deletion suspends the note’s cards by default. |
+| Review and reverse changes | `get_operation_history`, `preview_undo`, `undo_operation`, `redo_operation` | Inspect local history and reverse or reapply one operation at a time. |
 | Check potential duplicates | `find_similar_cards` | Rank notes in one deck by similarity to a proposed front and back. Requires the semantic dependencies for comparisons. |
 | Combine decks | `preview_deck_merge`, `merge_decks` | Review possible duplicates and move selected cards between two existing decks. |
 | Organize by topic | `preview_deck_organization`, `organize_deck` | Review topic groups and move approved groups into new subdecks. |
@@ -61,6 +62,7 @@ Example requests for a connected client include:
 - “Find the notes tagged `exam1` and show their fronts, backs, and note IDs.”
 - “Preview moving cards from Exam Prep to Physiology. Show me possible duplicates and anything you couldn't compare. Wait for my approval.”
 - “Group my Biology cards by topic. Suggest subdeck names and show me the cards in each group before moving anything.”
+- “Show my last five changes and preview undoing the most recent batch of flashcards.”
 
 For PDF-based study, attach the PDF directly to a client that supports document and image analysis. For example, ask “Draft five cards from the diagram on page 3. Show me the cards, then add the ones I approve to Physiology.” The client reads the attachment and sends the selected fronts and backs to the card tools. The separate `pdf_client.read_pdf` utility extracts page text from local files in `documents/` and is available only from Python.
 
@@ -95,6 +97,26 @@ The preview is read-only. It uses the optional semantic model when both sides ha
 The server embeds Front and Back locally, combines their vectors, and groups notes by average cosine similarity using hierarchical clustering. Each group contains at least two notes. Isolated notes, notes missing usable text on either side, and unselected groups stay in the parent. Existing subdecks keep their cards.
 
 Use the same server session for both calls. It remembers up to eight actionable previews. Changes to the source cards, note fields, or subdeck names require a fresh preview. Moves are verified one group at a time. If an operation stops midway, check the reported subdecks and preview again before retrying.
+
+## Undo and redo
+
+The server creates a local history file at `~/.ankimcp/history.sqlite3` using Python's built-in SQLite support. No database setup is required. Set `ANKIMCP_HISTORY_PATH` to use a different file. History includes edited field text and is private to this machine. Only changes made through this server are recorded, grouped by Anki profile name.
+
+1. Call `get_operation_history` to find an `operation_id`. Results list the newest operations first with UTC timestamps.
+2. Call `preview_undo` with that ID. Review the affected notes, cards, or deck.
+3. After approval, call `undo_operation` with the ID and `confirm=true`. For redo, preview with `redo=true` and call `redo_operation` with confirmation.
+
+| Operation | What undo does |
+| --- | --- |
+| Add one or more notes | Suspends the newly created cards. Redo unsuspends them. A batch includes only successful additions. |
+| Edit a note | Restores the previous values of the edited fields. |
+| Merge or organize | Returns the moved cards to their original decks. New subdecks remain available for redo. |
+| Create a deck | Removes the created deck only if it is still empty and has no subdecks. Redo creates a new deck ID. |
+| Delete a card or deck | Restores cards suspended by that operation. Previously suspended cards stay suspended. |
+
+Suspended cards remain searchable and can still trigger duplicate checks. Passing both `permanent=true` and `confirm=true` to a deletion tool permanently removes the note or deck tree and cannot be undone.
+
+Changes to affected fields, card locations, or suspension can block reversal. AnkiConnect and SQLite write separately. If an operation is marked `incomplete`, inspect Anki before making further changes. The server blocks automatic replay of uncertain operations.
 
 ## Tests
 

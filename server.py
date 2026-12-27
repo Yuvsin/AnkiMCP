@@ -10,6 +10,7 @@ from mcp.server import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import BaseModel, StrictBool, StrictInt
 
+import history
 from anki_client import anki_request
 from semantic_client import calculate_similarities, closest_matches, field_texts, plain_text, topic_groups
 
@@ -97,17 +98,38 @@ def search_decks(query: str) -> list[str]:
 @tool
 def create_deck(name: str) -> int:
     """Create a deck, or return the ID of an existing deck."""
-    return anki_request("createDeck", {"deck": required(name, "Deck")})
+    required(name, "Deck")
+    decks = anki_request("deckNamesAndIds")
+    if name in decks:
+        return decks[name]
+    with history.record("create_deck", {"summary": name}) as data:
+        did = anki_request("createDeck", {"deck": name})
+        if did in decks.values():
+            data.clear()
+        else:
+            data.update(deck=name, deck_id=did)
+        return did
 
 
 @tool
-def delete_deck(deck: str, confirm: StrictBool = False) -> str:
-    """Delete a deck, its subdecks and their cards after explicit confirmation."""
+def delete_deck(deck: str, confirm: StrictBool = False, permanent: StrictBool = False) -> str:
+    """Suspend cards in the deck and subdecks. Only use permanent=true for explicitly
+    requested irreversible deletion of the deck tree and cards.
+    """
     if not confirm:
         return "Deletion canceled: No confirmation."
     if deck_id(deck) == 1:
         raise ValueError("The default deck cannot be deleted.")
-    anki_request("deleteDecks", {"decks": [deck], "cardsToo": True})
+    if not permanent:
+        decks = anki_request("deckNamesAndIds")
+        ids = []
+        for name, did in decks.items():
+            if name == deck or name.startswith(deck + "::"):
+                ids.extend(anki_request("findCards", {"query": f"did:{did}"}))
+        count = history.suspend("delete_deck", ids, deck)
+        return f"Suspended {count} cards. Decks retained for recovery."
+    with history.record("delete_deck", {"summary": deck, "permanent": True}):
+        anki_request("deleteDecks", {"decks": [deck], "cardsToo": True})
     return f"Deleted deck: {deck}"
 
 
@@ -116,7 +138,11 @@ def add_card(deck: str, front: str, back: str) -> int:
     """Add a Basic note to an existing deck and return its note ID."""
     note = basic_note(deck, front, back)
     deck_id(deck)
-    return anki_request("addNote", {"note": note})
+    with history.record("add_card", {"summary": deck}) as data:
+        nid = anki_request("addNote", {"note": note})
+        history.added_notes(data, [nid])
+        data["summary"] = f"Note {nid} in {deck}"
+        return nid
 
 
 @tool
@@ -130,8 +156,17 @@ def add_cards(deck: str, cards: list[Flashcard]) -> dict[str, object]:
         for card in cards
     ]
     deck_id(deck)
-    results = anki_request("multi", {"actions": actions})
-    if not isinstance(results, list) or len(results) != len(cards):
+    with history.record("add_cards", {"summary": deck}) as data:
+        results = anki_request("multi", {"actions": actions})
+        result = batch_results(results, len(cards))
+        added = [nid for nid in result["note_ids"] if nid is not None]
+        data["summary"] = f"{len(added)} notes in {deck}"
+        history.added_notes(data, added)
+        return result
+
+
+def batch_results(results, total):
+    if not isinstance(results, list) or len(results) != total:
         raise RuntimeError("Incomplete AnkiConnect batch response. Check the deck before retrying.")
     ids = []
     errors = []
@@ -145,7 +180,7 @@ def add_cards(deck: str, cards: list[Flashcard]) -> dict[str, object]:
             ids.append(item["result"])
         else:
             raise RuntimeError("Missing note ID in AnkiConnect batch response.")
-    return {"total": len(cards), "added": len(cards) - len(errors),
+    return {"total": total, "added": total - len(errors),
             "failed": len(errors), "note_ids": ids, "errors": errors}
 
 
@@ -167,19 +202,30 @@ def update_card(note_id: int, front: str | None = None, back: str | None = None)
               (("Front", front), ("Back", back)) if value is not None}
     if not fields:
         raise ValueError("Provide a front or back to update.")
-    if not fields.keys() <= existing_note(note_id)["fields"].keys():
+    note = existing_note(note_id)
+    if not fields.keys() <= note["fields"].keys():
         raise ValueError("The note type lacks a requested field.")
-    anki_request("updateNoteFields", {"note": {"id": note_id, "fields": fields}})
+    before = {key: field["value"] for key, field in note["fields"].items()}
+    fields = {key: value for key, value in fields.items() if value != before[key]}
+    if not fields:
+        return f"Note {note_id} is already up to date."
+    history.edit(note_id, before, fields)
     return f"Updated note {note_id} successfully."
 
 
 @tool
-def delete_card(note_id: int, confirm: StrictBool = False) -> str:
-    """Delete an Anki note and all its cards after explicit confirmation."""
+def delete_card(note_id: int, confirm: StrictBool = False, permanent: StrictBool = False) -> str:
+    """Suspend all cards of a note. Only use permanent=true for explicitly requested
+    irreversible deletion of the note and all its cards.
+    """
     if not confirm:
         return "Deletion requires confirmation."
-    existing_note(note_id)
-    anki_request("deleteNotes", {"notes": [note_id]})
+    note = existing_note(note_id)
+    if not permanent:
+        count = history.suspend("delete_card", note["cards"], f"Note {note_id}")
+        return f"Suspended {count} cards for note {note_id}."
+    with history.record("delete_card", {"summary": f"Note {note_id}", "permanent": True}):
+        anki_request("deleteNotes", {"notes": [note_id]})
     return f"Deleted note {note_id}."
 
 
@@ -320,8 +366,9 @@ def merge_decks(source_deck: str, destination_deck: str, preview_token: str,
             raise ValueError("Every approved card must belong to the exact source deck.")
         # A timeout or partial failure can still leave cards moved. Never retry blindly.
         try:
-            anki_request("changeDeck", {"cards": card_ids, "deck": destination_deck})
-            verify_card_deck(card_ids, destination_deck)
+            with history.moves("merge_decks", source_deck, {destination_deck: card_ids}):
+                anki_request("changeDeck", {"cards": card_ids, "deck": destination_deck})
+                verify_card_deck(card_ids, destination_deck)
         except RuntimeError as exc:
             raise RuntimeError(f"Move outcome uncertain. Preview again before retrying. {exc}") from exc
     return {"source_deck": source_deck, "destination_deck": destination_deck,
@@ -427,29 +474,64 @@ def organize_deck(deck: str, preview_token: str, groups: list[TopicSelection],
             raise ValueError("Preview is stale. Preview the deck again.")
         moves = organization_moves(deck, groups, plans, children)
         del organization_plans[preview_token]
-        completed = []
-        for destination, ids in moves.items():
-            try:
-                decks = anki_request("deckNamesAndIds")
-                if anki_request("getActiveProfile") != profile or decks.get(deck) != did:
-                    raise RuntimeError("Source deck or profile changed.")
-                if destination.casefold() in {name.casefold() for name in decks}:
-                    raise RuntimeError("The proposed subdeck already exists.")
-                new_id = create_deck(destination)
-                if new_id in decks.values() or deck_id(destination) != new_id:
-                    raise RuntimeError("Could not verify the new subdeck.")
-                verify_card_deck(ids, deck)
-                anki_request("changeDeck", {"cards": ids, "deck": destination})
-                verify_card_deck(ids, destination)
-            except (ValueError, RuntimeError) as exc:
-                raise RuntimeError(
-                    f"Stopped at {destination}. Verified subdecks: {completed}. "
-                    f"Check for partial changes and preview again. {exc}"
-                ) from exc
-            completed.append(destination)
+        with history.moves("organize_deck", deck, moves):
+            apply_organization(deck, moves, profile, did)
     moved = sum(len(ids) for ids in moves.values())
     total = sum(len(note["card_ids"]) for note in notes.values())
     return {"deck": deck, "moved": moved, "skipped": total - moved, "subdecks": moves}
+
+
+def apply_organization(deck, moves, profile, did):
+    completed = []
+    for destination, ids in moves.items():
+        try:
+            decks = anki_request("deckNamesAndIds")
+            if anki_request("getActiveProfile") != profile or decks.get(deck) != did:
+                raise RuntimeError("Source deck or profile changed.")
+            if destination.casefold() in {name.casefold() for name in decks}:
+                raise RuntimeError("The proposed subdeck already exists.")
+            new_id = anki_request("createDeck", {"deck": destination})
+            if new_id in decks.values() or deck_id(destination) != new_id:
+                raise RuntimeError("Could not verify the new subdeck.")
+            verify_card_deck(ids, deck)
+            anki_request("changeDeck", {"cards": ids, "deck": destination})
+            verify_card_deck(ids, destination)
+        except (ValueError, RuntimeError) as exc:
+            raise RuntimeError(
+                f"Stopped at {destination}. Verified subdecks: {completed}. "
+                f"Check for partial changes and preview again. {exc}"
+            ) from exc
+        completed.append(destination)
+
+
+@tool
+def get_operation_history(limit: StrictInt = 20, offset: StrictInt = 0) -> list[dict]:
+    """List this profile's MCP changes, newest first, including operation IDs and status."""
+    return history.recent(limit, offset)
+
+
+@tool
+def preview_undo(operation_id: StrictInt, redo: StrictBool = False) -> dict[str, object]:
+    """Check conflicts and preview undo (or redo=true) without modifying Anki."""
+    return history.replay(operation_id, redo=redo, preview=True)
+
+
+@tool
+def undo_operation(operation_id: StrictInt, confirm: StrictBool = False) -> dict[str, object]:
+    """Reverse one applied operation after explicit approval. Undoing additions suspends cards."""
+    if confirm is not True:
+        raise ValueError("Explicit confirmation is required to undo an operation.")
+    with move_lock:
+        return history.replay(operation_id)
+
+
+@tool
+def redo_operation(operation_id: StrictInt, confirm: StrictBool = False) -> dict[str, object]:
+    """Reapply one undone operation after explicit approval."""
+    if confirm is not True:
+        raise ValueError("Explicit confirmation is required to redo an operation.")
+    with move_lock:
+        return history.replay(operation_id, redo=True)
 
 
 if __name__ == "__main__":

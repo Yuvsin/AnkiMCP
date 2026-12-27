@@ -92,17 +92,13 @@ class ToolTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "default"):
             server.delete_deck("Default", True)
 
-    @patch("server.anki_request")
-    def test_batch_responses(self, request):
-        cards = [server.Flashcard(front="q", back="a")] * 2
-        request.side_effect = [{"D": 1}, [{"result": 10, "error": None},
-                                         {"result": None, "error": "duplicate"}]]
-        self.assertEqual(server.add_cards("D", cards), {
+    def test_batch_responses(self):
+        results = [{"result": 10, "error": None}, {"result": None, "error": "duplicate"}]
+        self.assertEqual(server.batch_results(results, 2), {
             "added": 1, "failed": 1, "total": 2, "note_ids": [10, None],
             "errors": [{"index": 1, "error": "duplicate"}]})
-        request.side_effect = [{"D": 1}, []]
         with self.assertRaisesRegex(RuntimeError, "Incomplete"):
-            server.add_cards("D", cards)
+            server.batch_results([], 2)
 
     @patch("server.anki_request")
     def test_search(self, request):

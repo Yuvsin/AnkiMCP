@@ -1,3 +1,6 @@
+import os
+from pathlib import Path
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -5,7 +8,7 @@ import server
 
 
 def card(cid, nid, deck, front="Q"):
-    return {"cardId": cid, "note": nid, "deckName": deck, "modelName": "Basic",
+    return {"cardId": cid, "note": nid, "deckName": deck, "modelName": "Basic", "queue": 0,
             "fields": {"Front": {"value": front}, "Back": {"value": "A"}}}
 
 
@@ -16,6 +19,9 @@ class DeckFixture(unittest.TestCase):
         self.decks = {"Source": 11, "Destination": 12, "Source::Child": 13}
         self.profile = "Test"
         self.request = self.enterContext(patch("server.anki_request", side_effect=self.respond))
+        self.enterContext(patch("history.anki_request", self.request))
+        tmp = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch.dict(os.environ, {"ANKIMCP_HISTORY_PATH": str(Path(tmp) / "history.sqlite3")}))
 
     def respond(self, action, params=None):
         if action == "deckNamesAndIds":
