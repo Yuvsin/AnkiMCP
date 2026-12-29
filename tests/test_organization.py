@@ -2,7 +2,7 @@ import sys
 from unittest.mock import patch
 
 import server
-from test_merge import DeckFixture, card
+from tests.fixtures import DeckFixture, card
 
 
 class OrganizationTests(DeckFixture):
@@ -32,7 +32,7 @@ class OrganizationTests(DeckFixture):
     def test_missing_dependencies(self):
         self.cards[5] = card(5, 30, "Source")
         with patch.dict(sys.modules, {"sklearn.cluster": None}):
-            with self.assertRaisesRegex(RuntimeError, "requirements-semantic"):
+            with self.assertRaisesRegex(RuntimeError, "requirements/semantic"):
                 self.preview()
 
     def plan(self):

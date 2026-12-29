@@ -42,7 +42,7 @@ class ClientTests(unittest.TestCase):
                         "import sys; sys.modules.update(dict.fromkeys("
                         "['sentence_transformers', 'torch', 'sklearn', 'pypdf'])); import server; "
                         "assert server.hello('Sam') == 'Hello, Sam!'"], check=True,
-                       cwd=Path(__file__).parent)
+                       cwd=Path(__file__).resolve().parents[1])
 
 
 class ProtocolErrors(unittest.IsolatedAsyncioTestCase):
@@ -58,7 +58,7 @@ class ProtocolErrors(unittest.IsolatedAsyncioTestCase):
             async with Client(server.mcp) as client:
                 result = await client.call_tool("find_similar_cards", {"deck": "D", "front": "q", "back": "a"})
                 self.assertTrue(result.is_error)
-                self.assertIn("pip install -r requirements-semantic.txt", result.content[0].text)
+                self.assertIn("pip install -r requirements/semantic.txt", result.content[0].text)
 
 
 class ToolTests(unittest.TestCase):
@@ -109,7 +109,7 @@ class ToolTests(unittest.TestCase):
         self.assertEqual(server.search_cards("tag:test"), [{"noteId": 3}])
 
 
-@unittest.skipUnless(importlib.util.find_spec("pypdf"), "requires requirements-pdf.txt")
+@unittest.skipUnless(importlib.util.find_spec("pypdf"), "requires requirements/pdf.txt")
 class PdfTests(unittest.TestCase):
     def test_extraction_and_path_validation(self):
         import pdf_client

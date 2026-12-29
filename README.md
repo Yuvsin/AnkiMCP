@@ -29,10 +29,10 @@ Anki MCP lets an LLM client search and edit a local Anki collection through Anki
 3. Activate the environment with `source .venv/bin/activate` on macOS/Linux or `.\.venv\Scripts\Activate.ps1` in Windows PowerShell. Install the core dependencies.
 
    ```sh
-   python -m pip install -r requirements.txt
+   python -m pip install -r requirements/core.txt
    ```
 
-4. For semantic comparisons and topic grouping, run `python -m pip install -r requirements-semantic.txt`. This installs Sentence Transformers, PyTorch, and scikit-learn. The standalone PDF utility has its own optional installation, `python -m pip install -r requirements-pdf.txt`.
+4. For semantic comparisons and topic grouping, run `python -m pip install -r requirements/semantic.txt`. This installs Sentence Transformers, PyTorch, and scikit-learn. The standalone PDF utility has its own optional installation, `python -m pip install -r requirements/pdf.txt`.
 
 ## Run and inspect
 

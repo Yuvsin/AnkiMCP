@@ -18,7 +18,7 @@ class LiveTools(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn(self.name, anki_request("deckNames"))
         tmp = self.enterContext(tempfile.TemporaryDirectory())
         params = StdioServerParameters(command=sys.executable,
-                                       args=[str(Path(__file__).with_name("server.py"))],
+                                       args=[str(Path(__file__).resolve().parents[1] / "server.py")],
                                        env={"HF_HUB_OFFLINE": os.getenv("HF_HUB_OFFLINE", "0"),
                                             "ANKIMCP_HISTORY_PATH": str(Path(tmp) / "history.sqlite3")})
         self.addCleanup(self.cleanup_deck)

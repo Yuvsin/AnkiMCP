@@ -17,7 +17,7 @@ class SemanticTests(unittest.TestCase):
         self.addCleanup(get_model.cache_clear)
         with patch.dict(sys.modules, {"sentence_transformers": None}):
             self.assertEqual(calculate_similarities("query", []), [])
-            with self.assertRaisesRegex(RuntimeError, "requirements-semantic"):
+            with self.assertRaisesRegex(RuntimeError, "requirements/semantic"):
                 get_model()
         module = Mock()
         with patch.dict(sys.modules, {"sentence_transformers": module}):

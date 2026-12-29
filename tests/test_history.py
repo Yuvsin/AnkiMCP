@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 import history
 import server
-from test_merge import DeckFixture
+from tests.fixtures import DeckFixture
 
 
 class HistoryTests(DeckFixture):
@@ -21,7 +21,7 @@ class HistoryTests(DeckFixture):
             "import history; history.anki_request = lambda action: 'Test'; "
             "print(history.recent(1, 0)[0]['operation_id'])"
         )
-        output = subprocess.check_output([sys.executable, "-c", code], cwd=Path(__file__).parent)
+        output = subprocess.check_output([sys.executable, "-c", code], cwd=Path(__file__).resolve().parents[1])
         self.assertEqual(int(output), oid)
         self.profile = "Other"
         self.assertEqual(server.get_operation_history(), [])
