@@ -11,6 +11,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import BaseModel, StrictBool, StrictInt
 
 import history
+import study
 from anki_client import anki_request
 from semantic_client import calculate_similarities, closest_matches, field_texts, plain_text, topic_groups
 
@@ -502,6 +503,62 @@ def apply_organization(deck, moves, profile, did):
                 f"Check for partial changes and preview again. {exc}"
             ) from exc
         completed.append(destination)
+
+
+@tool
+def get_study_statistics(deck: str, days: StrictInt = 30) -> dict[str, object]:
+    """Summarize graded attempts and time for current direct cards. Retention uses review-stage
+    answers only, counting Hard, Good and Easy as recalled. Missing rates mean no observations.
+    """
+    ids = anki_request("findCards", {"query": f"did:{deck_id(deck)}"})
+    reviews = study.reviews_for(ids, days)
+    return {"deck": deck, "days": days, **study.summarize(reviews, ids)}
+
+
+@tool
+def find_difficult_cards(deck: str, days: StrictInt = 30, min_attempts: StrictInt = 3,
+                         limit: StrictInt = 10) -> list[dict]:
+    """Rank cards with Again or Hard answers by Again rate, misses, then Hard rate."""
+    if min_attempts < 1 or not 1 <= limit <= 100:
+        raise ValueError("Use a positive minimum and a limit from 1 to 100.")
+    notes = deck_notes(deck, deck_id(deck))
+    ids = [cid for note in notes.values() for cid in note["card_ids"]]
+    reviews = study.reviews_for(ids, days)
+    results = []
+    for nid, note in notes.items():
+        for cid in note["card_ids"]:
+            if len(reviews[cid]) < min_attempts:
+                continue
+            metrics = study.summarize(reviews, [cid])
+            if metrics["again"] or metrics["hard"]:
+                results.append({"note_id": nid, "card_id": cid, "fields": note["fields"], **metrics})
+    return sorted(results, key=study.weakness_order)[:limit]
+
+
+@tool
+def analyze_topic_performance(deck: str, days: StrictInt = 30,
+                              threshold: float = 0.45) -> dict[str, object]:
+    """Cluster direct notes by topic and rank groups by Again rate. Use example fronts
+    to name topics. Check attempt counts before drawing conclusions about weak areas.
+    """
+    if not 0 <= threshold < 1:
+        raise ValueError("Topic threshold must be at least 0 and less than 1.")
+    notes = deck_notes(deck, deck_id(deck))
+    ids = [cid for note in notes.values() for cid in note["card_ids"]]
+    reviews = study.reviews_for(ids, days)
+    pairs = comparable_notes(notes)
+    topics = []
+    grouped = set()
+    for members in topic_groups(pairs, threshold):
+        cards = [cid for nid in members for cid in notes[nid]["card_ids"]]
+        grouped.update(cards)
+        topics.append({"note_ids": members, "example_fronts": [pairs[n][0] for n in members[:3]],
+                       **study.summarize(reviews, cards)})
+    return {
+        "deck": deck, "days": days, "threshold": threshold,
+        "topics": sorted(topics, key=study.weakness_order),
+        "ungrouped": study.summarize(reviews, [cid for cid in ids if cid not in grouped]),
+    }
 
 
 @tool

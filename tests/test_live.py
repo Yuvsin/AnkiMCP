@@ -48,7 +48,8 @@ class LiveTools(unittest.IsolatedAsyncioTestCase):
                                  "update_card", "delete_card", "find_similar_cards",
                                  "preview_deck_merge", "merge_decks",
                                  "preview_deck_organization", "organize_deck", "get_operation_history",
-                                 "preview_undo", "undo_operation", "redo_operation"})
+                                 "preview_undo", "undo_operation", "redo_operation",
+                                 "get_study_statistics", "find_difficult_cards", "analyze_topic_performance"})
         self.assertEqual(await self.call("hello", name="Anki"), "Hello, Anki!")
         self.assertIn(name, await self.call("list_decks"))
         self.assertEqual(await self.call("search_decks", query=name.lower()), [name])
@@ -188,6 +189,7 @@ class LiveTools(unittest.IsolatedAsyncioTestCase):
     async def exercise_organization(self):
         empty = await self.call("preview_deck_organization", deck=self.name)
         self.assertEqual(empty["groups"], [])
+        self.assertEqual((await self.call("get_study_statistics", deck=self.name))["attempts"], 0)
         child = self.name + "::Existing"
         child_id = await self.call("create_deck", name=child)
         child_note = await self.call("add_card", deck=child, front=self.name + " child", back="untouched")
@@ -214,6 +216,17 @@ class LiveTools(unittest.IsolatedAsyncioTestCase):
         self.assertCountEqual(members, [set(ids[:3]), set(ids[3:6])])
         self.assertEqual([n["note_id"] for n in preview["ungrouped"]], [ids[6]])
         self.assertEqual(preview["grouped_cards"], 6)
+        missed = preview["groups"][0]["card_ids"][0]
+        recalled = preview["groups"][1]["card_ids"][0]
+        answers = [{"cardId": missed, "ease": 1}, {"cardId": recalled, "ease": 3}]
+        self.assertEqual(anki_request("answerCards", {"answers": answers}), [True, True])
+        stats = await self.call("get_study_statistics", deck=self.name)
+        self.assertEqual((stats["cards"], stats["attempts"], stats["again_percent"]), (7, 2, 50))
+        difficult = await self.call("find_difficult_cards", deck=self.name, min_attempts=1)
+        self.assertEqual([c["card_id"] for c in difficult], [missed])
+        report = await self.call("analyze_topic_performance", deck=self.name)
+        self.assertEqual([t["again_percent"] for t in report["topics"]], [100, 0])
+        self.assertEqual(report["ungrouped"]["cards"], 1)
         self.assertEqual(preview["existing_subdecks"], [child])
         self.assertEqual(sorted(anki_request("findCards", query)), before)
         self.assertCountEqual(await self.call("search_decks", query=self.name), [self.name, child])

@@ -6,6 +6,7 @@ Anki MCP lets an LLM client search and edit a local Anki collection through Anki
 
 | Task | Tools | Behavior |
 | --- | --- | --- |
+| Study performance | `get_study_statistics`, `find_difficult_cards`, `analyze_topic_performance` | Review study time, missed answers, and weak topics over a chosen period. |
 | Manage decks | `list_decks`, `search_decks`, `create_deck`, `delete_deck` | Search names by substring. Confirmed deletion suspends cards in the deck and its subdecks by default. |
 | Create flashcards | `add_card`, `add_cards` | Create Basic notes in an existing deck. Batch results preserve input order and report failed entries by zero-based index. |
 | Find and edit notes | `search_cards`, `update_card`, `delete_card` | Search using Anki query syntax. Update Front or Back by note ID. Confirmed deletion suspends the note’s cards by default. |
@@ -65,6 +66,14 @@ Example requests for a connected client include:
 - “Show my last five changes and preview undoing the most recent batch of flashcards.”
 
 For PDF-based study, attach the PDF directly to a client that supports document and image analysis. For example, ask “Draft five cards from the diagram on page 3. Show me the cards, then add the ones I approve to Physiology.” The client reads the attachment and sends the selected fronts and backs to the card tools. The separate `pdf_client.read_pdf` utility extracts page text from local files in `documents/` and is available only from Python.
+
+## Study performance
+
+Ask “Which topics in Biology did I struggle with over the last 30 days? Show the evidence and five cards to revisit.”
+
+All three tools use a rolling window (`days=30`) for cards currently in the named deck, excluding subdecks. Graded learning, review, relearning, and filtered attempts count toward time and Again percentage. Scheduled review retention counts Hard, Good, and Easy as recalled on review-stage attempts only. A missing rate means there were no qualifying answers.
+
+`find_difficult_cards` defaults to at least three attempts and one Again or Hard answer. It returns up to ten cards ranked by Again percentage, then misses and Hard percentage. Adjust `min_attempts` and `limit` as needed. `analyze_topic_performance` uses the optional clustering model, shows example questions for naming each group, and reports ungrouped cards separately. Check the attempt count before interpreting a high miss rate.
 
 ## Semantic similarity
 
