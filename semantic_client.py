@@ -1,4 +1,5 @@
 from functools import lru_cache
+from heapq import nlargest
 from html.parser import HTMLParser
 import re
 
@@ -115,6 +116,39 @@ def topic_groups(pairs: dict[int, tuple[str, str]], threshold: float) -> list[li
     for note_id, label in zip(pairs, model.fit_predict(topics), strict=True):
         groups.setdefault(label, []).append(note_id)
     return [group for group in groups.values() if len(group) >= 2]
+
+
+def duplicate_pairs(pairs: dict, threshold: float, limit: int) -> list[dict]:
+    """Compare each unordered pair once, retaining only the highest scores."""
+    if len(pairs) < 2:
+        return []
+    ids = list(pairs)
+    vectors = generate_embeddings([text for pair in pairs.values() for text in pair])
+    fronts, backs = vectors[::2], vectors[1::2]
+    exact = {}
+    for index, pair in enumerate(pairs.values()):
+        exact.setdefault(pair, []).append(index)
+
+    def candidates():
+        for start in range(0, len(ids), 64):
+            rows = slice(start, start + 64)
+            front = cosine_scores(fronts[rows], fronts[start:])
+            back = cosine_scores(backs[rows], backs[start:])
+            for row, left in enumerate(ids[rows]):
+                # Identical normalized fields should qualify even at threshold 1.
+                for index in exact[pairs[left]]:
+                    if index > start + row:
+                        front[row, index - start] = back[row, index - start] = 1
+                scores = (front[row].astype(float) + back[row]) / 2
+                for col in (scores[row + 1:] >= threshold).nonzero()[0] + row + 1:
+                    yield {
+                        "note_ids": [left, ids[start + col]],
+                        "front_similarity": float(front[row, col]),
+                        "back_similarity": float(back[row, col]),
+                        "similarity": float(scores[col]),
+                    }
+
+    return nlargest(limit, candidates(), key=lambda pair: pair["similarity"])
 
 
 def closest_matches(sources: dict, targets: dict, threshold: float) -> dict:

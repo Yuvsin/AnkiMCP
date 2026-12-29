@@ -49,7 +49,8 @@ class LiveTools(unittest.IsolatedAsyncioTestCase):
                                  "preview_deck_merge", "merge_decks",
                                  "preview_deck_organization", "organize_deck", "get_operation_history",
                                  "preview_undo", "undo_operation", "redo_operation",
-                                 "get_study_statistics", "find_difficult_cards", "analyze_topic_performance"})
+                                 "get_study_statistics", "find_difficult_cards", "analyze_topic_performance",
+                                 "find_deck_duplicates", "preview_card_merge", "merge_cards"})
         self.assertEqual(await self.call("hello", name="Anki"), "Hello, Anki!")
         self.assertIn(name, await self.call("list_decks"))
         self.assertEqual(await self.call("search_decks", query=name.lower()), [name])
@@ -90,6 +91,48 @@ class LiveTools(unittest.IsolatedAsyncioTestCase):
         await self.call("preview_undo", operation_id=oid, redo=True)
         result = await self.call("redo_operation", operation_id=oid, confirm=True)
         self.assertEqual(result["status"], "applied")
+
+    @unittest.skipUnless(os.getenv("ANKI_SEMANTIC_TEST") == "1", "requires optional model")
+    async def test_card_merge(self):
+        await self.in_temp_deck(self.exercise_card_merge)
+
+    async def exercise_card_merge(self):
+        front = self.name + " What does RAM store?"
+        back = "Working data"
+        keep = await self.call("add_card", deck=self.name, front=front, back=back)
+        other = anki_request("addNote", {"note": {
+            "deckName": self.name, "modelName": "Basic", "options": {"allowDuplicate": True},
+            "fields": {"Front": f"<b>{front}</b>", "Back": back},
+        }})
+        pairs = await self.call("find_deck_duplicates", deck=self.name, threshold=1)
+        self.assertEqual(len(pairs), 1)
+        self.assertEqual(set(pairs[0]["note_ids"]), {keep, other})
+        args = {"keep_note_id": keep, "suspend_note_id": other, "front": front,
+                "back": "Working data and instructions used by running programs."}
+        preview = await self.call("preview_card_merge", **args)
+        cards = [preview[key]["card_id"] for key in ("keep", "suspend")]
+        self.assertEqual(anki_request("areSuspended", {"cards": cards}), [False, False])
+        denied = await self.client.call_tool("merge_cards", {"preview_token": preview["preview_token"]})
+        self.assertTrue(denied.is_error)
+        anki_request("setDueDate", {"cards": cards, "days": "7"})
+        history = anki_request("getReviewsOfCards", {"cards": cards})
+        self.assertTrue(all(history[str(cid)] for cid in cards))
+        anki_request("updateNoteFields", {"note": {"id": other, "fields": {"Back": "Working data in RAM"}}})
+        stale = await self.client.call_tool("merge_cards", {"preview_token": preview["preview_token"],
+                                                            "confirm": True})
+        self.assertTrue(stale.is_error)
+        self.assertIn("stale", stale.content[0].text)
+        preview = await self.call("preview_card_merge", **args)
+        await self.call("merge_cards", preview_token=preview["preview_token"], confirm=True)
+        self.assertEqual(anki_request("areSuspended", {"cards": cards}), [False, True])
+        self.assertEqual(anki_request("notesInfo", {"notes": [keep]})[0]["fields"]["Back"]["value"], args["back"])
+        self.assertEqual(await self.call("find_deck_duplicates", deck=self.name, threshold=0), [])
+        oid = await self.undo_latest("merge_cards")
+        self.assertEqual(anki_request("areSuspended", {"cards": cards}), [False, False])
+        self.assertEqual(anki_request("notesInfo", {"notes": [keep]})[0]["fields"]["Back"]["value"], back)
+        await self.redo(oid)
+        self.assertEqual(anki_request("areSuspended", {"cards": cards}), [False, True])
+        self.assertEqual(anki_request("getReviewsOfCards", {"cards": cards}), history)
 
     async def test_history(self):
         await self.in_temp_deck(self.exercise_history)

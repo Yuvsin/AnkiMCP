@@ -3,7 +3,7 @@ import sys
 import unittest
 from unittest.mock import Mock, patch
 
-from semantic_client import calculate_similarities, closest_matches, get_model, plain_text
+from semantic_client import calculate_similarities, closest_matches, duplicate_pairs, get_model, plain_text
 from server import find_similar_cards
 
 
@@ -53,6 +53,15 @@ class SemanticTests(unittest.TestCase):
                                        ("q", "a", float("nan")), ("q", "a", 2)]:
             with self.subTest(front=front, back=back, threshold=threshold), self.assertRaises(ValueError):
                 find_similar_cards("D", front, back, threshold)
+
+    @unittest.skipUnless(os.getenv("ANKI_SEMANTIC_TEST") == "1", "requires optional model")
+    def test_duplicate_pairs_across_blocks(self):
+        pairs = {i: (f"Which number is {i}?", f"The number {i}") for i in range(67)}
+        pairs[65] = pairs[0]
+        pairs[66] = pairs[64]
+        result = duplicate_pairs(pairs, 1, 10)
+        self.assertEqual([item["note_ids"] for item in result], [[0, 65], [64, 66]])
+        self.assertEqual(len(duplicate_pairs(pairs, 0, 3)), 3)
 
     @unittest.skipUnless(os.getenv("ANKI_SEMANTIC_TEST") == "1", "requires optional model")
     def test_real_model(self):

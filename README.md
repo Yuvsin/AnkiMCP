@@ -12,6 +12,7 @@ Anki MCP lets an LLM client search and edit a local Anki collection through Anki
 | Find and edit notes | `search_cards`, `update_card`, `delete_card` | Search using Anki query syntax. Update Front or Back by note ID. Confirmed deletion suspends the note’s cards by default. |
 | Review and reverse changes | `get_operation_history`, `preview_undo`, `undo_operation`, `redo_operation` | Inspect local history and reverse or reapply one operation at a time. |
 | Check potential duplicates | `find_similar_cards` | Rank notes in one deck by similarity to a proposed front and back. Requires the semantic dependencies for comparisons. |
+| Consolidate cards | `find_deck_duplicates`, `preview_card_merge`, `merge_cards` | Find similar pairs, review combined wording, and suspend the redundant card after approval. |
 | Combine decks | `preview_deck_merge`, `merge_decks` | Review possible duplicates and move selected cards between two existing decks. |
 | Organize by topic | `preview_deck_organization`, `organize_deck` | Review topic groups and move approved groups into new subdecks. |
 | Check the connection to the server | `hello` | Return a greeting without contacting Anki. |
@@ -81,6 +82,14 @@ On the first comparison, Sentence Transformers downloads `sentence-transformers/
 
 The default threshold is `0.85` and accepts values from `0` to `1`. Lower values return more candidates. The search skips subdecks and notes without usable text in both `Front` and `Back`. Related questions can have different answers, and paraphrases can fall below the threshold. Review matches yourself. The similarity tool is read-only. [Model card](https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2)
 
+## Merge two cards
+
+Ask “Find possible duplicates in Biology. Show both versions and suggest a combined answer for the closest pair. Wait for my approval.”
+
+1. `find_deck_duplicates` ranks pairs of distinct notes directly in one deck. It uses the optional semantic model and skips buried and suspended cards. The defaults are `threshold=0.85` and `limit=20`. You can also use note IDs from a deck merge preview.
+2. The connected client drafts the combined text. Pass `keep_note_id`, `suspend_note_id`, `front`, and `back` to `preview_card_merge`. Check both originals, their review counts, lapses and intervals, and the draft for missing details. Choose two active Basic notes with one card each. They can be in different decks.
+3. After approval, call `merge_cards` in the same server session with the returned `preview_token` and `confirm=true`. The server updates the first note in place and suspends the second card. Each card retains its own review history. Preview again to change the wording or switch which card to keep.
+
 ## Merge decks
 
 1. Call `preview_deck_merge` with `source_deck`, `destination_deck`, and optionally `threshold` (default `0.85`). Choose two regular decks. Only cards directly in each named deck are included.
@@ -119,7 +128,8 @@ The server creates a local history file at `~/.ankimcp/history.sqlite3` using Py
 | --- | --- |
 | Add one or more notes | Suspends the newly created cards. Redo unsuspends them. A batch includes only successful additions. |
 | Edit a note | Restores the previous values of the edited fields. |
-| Merge or organize | Returns the moved cards to their original decks. New subdecks remain available for redo. |
+| Merge two cards | Restores the original wording and unsuspends the second card in one undo operation. |
+| Merge decks or organize | Returns the moved cards to their original decks. New subdecks remain available for redo. |
 | Create a deck | Removes the created deck only if it is still empty and has no subdecks. Redo creates a new deck ID. |
 | Delete a card or deck | Restores cards suspended by that operation. Previously suspended cards stay suspended. |
 

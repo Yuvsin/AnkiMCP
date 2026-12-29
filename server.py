@@ -13,7 +13,9 @@ from pydantic import BaseModel, StrictBool, StrictInt
 import history
 import study
 from anki_client import anki_request
-from semantic_client import calculate_similarities, closest_matches, field_texts, plain_text, topic_groups
+from semantic_client import (
+    calculate_similarities, closest_matches, duplicate_pairs, field_texts, plain_text, topic_groups,
+)
 
 
 class Flashcard(BaseModel):
@@ -30,6 +32,7 @@ mcp = MCPServer("Anki MCP")
 move_lock = Lock()
 # Keep only snapshot hashes and card IDs for the last few previews in this server.
 organization_plans = OrderedDict()
+card_merge_plans = OrderedDict()
 
 
 def tool(func):
@@ -261,7 +264,7 @@ def find_similar_cards(deck: str, front: str, back: str, threshold: float = 0.85
     return sorted(matches, key=lambda card: card["similarity"], reverse=True)
 
 
-def deck_notes(deck: str, did: int) -> dict:
+def deck_notes(deck: str, did: int, *, active_only: bool = False) -> dict:
     """Group only cards physically in this deck by note, excluding siblings elsewhere."""
     config = anki_request("getDeckConfig", {"deck": deck})
     if not config or config.get("dyn"):
@@ -271,13 +274,15 @@ def deck_notes(deck: str, did: int) -> dict:
     for start in range(0, len(ids), 500):
         batch = ids[start:start + 500]
         cards = anki_request("cardsInfo", {
-            "cards": batch, "fields": ["cardId", "deckName", "note", "modelName", "fields"]
+            "cards": batch, "fields": ["cardId", "deckName", "note", "modelName", "fields", "queue"]
         })
         if sorted(card.get("cardId", 0) for card in cards) != batch:
             raise RuntimeError("Incomplete card details. Run the preview again.")
         for card in sorted(cards, key=lambda c: c["cardId"]):
             if card["deckName"] != deck:
                 raise RuntimeError("Deck membership changed. Run the preview again.")
+            if active_only and card["queue"] < 0:
+                continue
             note = notes.setdefault(card["note"], {
                 "card_ids": [], "model": card["modelName"], "fields": card["fields"]
             })
@@ -304,6 +309,63 @@ def comparable_notes(notes: dict) -> dict:
         if pair:
             pairs[note_id] = pair
     return pairs
+
+
+@tool
+def find_deck_duplicates(deck: str, threshold: float = 0.85, limit: StrictInt = 20) -> list[dict]:
+    """Rank potential duplicate pairs within one deck. Exclude suspended and buried cards.
+    Review each pair before proposing combined text with preview_card_merge.
+    """
+    if not 0 <= threshold <= 1 or not 1 <= limit <= 100:
+        raise ValueError("Use a threshold from 0 to 1 and a limit from 1 to 100.")
+    notes = deck_notes(deck, deck_id(deck), active_only=True)
+    pairs = comparable_notes(notes)
+    results = duplicate_pairs(pairs, threshold, limit)
+    for match in results:
+        match["notes"] = [{"note_id": nid, "front": pairs[nid][0], "back": pairs[nid][1]}
+                          for nid in match["note_ids"]]
+    return results
+
+
+@tool
+def preview_card_merge(keep_note_id: StrictInt, suspend_note_id: StrictInt,
+                       front: str, back: str) -> dict[str, object]:
+    """Preview two single-card Basic notes and your proposed combined Front and Back.
+    Show both originals, the draft and any lost details. Ask for explicit approval.
+    """
+    if min(keep_note_id, suspend_note_id) <= 0 or keep_note_id == suspend_note_id:
+        raise ValueError("Choose two different positive note IDs.")
+    required(plain_text(front), "Front text")
+    required(plain_text(back), "Back text")
+    profile = anki_request("getActiveProfile")
+    originals = history.merge_notes([keep_note_id, suspend_note_id])
+    if any(note["suspended"] for note in originals):
+        raise ValueError("Choose two active cards.")
+    proposed = {"front": front, "back": back}
+    token = uuid4().hex
+    with move_lock:
+        card_merge_plans[token] = (profile, originals, proposed)
+        if len(card_merge_plans) > 8:
+            card_merge_plans.popitem(last=False)
+    most_studied = max(originals, key=lambda note: note["schedule"]["reps"])
+    return {"preview_token": token, "keep": originals[0], "suspend": originals[1],
+            "proposed": proposed, "most_studied_note_id": most_studied["note_id"],
+            "history": "Each card keeps its own scheduling and review history."}
+
+
+@tool
+def merge_cards(preview_token: str, confirm: StrictBool = False) -> dict[str, object]:
+    """After approval, apply the exact previewed text and suspend the second card. Reversible."""
+    if confirm is not True:
+        raise ValueError("Explicit confirmation is required to merge cards.")
+    with move_lock:
+        if preview_token not in card_merge_plans:
+            raise ValueError("Unknown or expired preview. Preview the card merge again.")
+        profile, originals, proposed = card_merge_plans.pop(preview_token)
+        if anki_request("getActiveProfile") != profile:
+            raise ValueError("Profile changed. Preview the card merge again.")
+        history.merge_cards(originals, proposed)
+    return {"kept_note_id": originals[0]["note_id"], "suspended_card_id": originals[1]["card_id"]}
 
 
 @tool

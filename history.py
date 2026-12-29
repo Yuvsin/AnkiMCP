@@ -164,6 +164,77 @@ def check_deck(data, redo):
         raise ValueError("Only the original empty deck without subdecks can be removed.")
 
 
+def merge_notes(ids, *, include_schedule=True):
+    """Validate the note-to-card mapping before editing or suspending either card."""
+    notes = {n.get("noteId"): n for n in anki_request("notesInfo", {"notes": ids})}
+    if set(notes) != set(ids):
+        raise ValueError("One of the notes no longer exists.")
+    for note in notes.values():
+        if (note["modelName"] != "Basic" or len(note["cards"]) != 1
+                or set(note["fields"]) != {"Front", "Back"}):
+            raise ValueError("Merging requires two Basic notes with one card each.")
+    cards = [notes[nid]["cards"][0] for nid in ids]
+    details = anki_request("cardsInfo", {
+        "cards": cards, "fields": ["cardId", "note", "deckName", "queue", "reps", "lapses", "interval"]
+    })
+    by_id = {c.get("cardId"): c for c in details}
+    decks = anki_request("deckNamesAndIds")
+    result = []
+    for nid, cid in zip(ids, cards, strict=True):
+        card = by_id.get(cid)
+        if not card or card["note"] != nid or card["deckName"] not in decks:
+            raise ValueError("Card membership changed. Check Anki.")
+        if card["queue"] < -1:
+            raise ValueError("Unbury the cards before merging.")
+        fields = notes[nid]["fields"]
+        item = {
+            "note_id": nid, "card_id": cid, "deck": card["deckName"], "deck_id": decks[card["deckName"]],
+            "front": fields["Front"]["value"], "back": fields["Back"]["value"],
+            "suspended": card["queue"] == -1,
+        }
+        if include_schedule:
+            item["schedule"] = {key: card[key] for key in ("reps", "lapses", "interval")}
+        result.append(item)
+    return result
+
+
+def merge_cards(originals, proposed):
+    ids = [item["note_id"] for item in originals]
+    before = [{k: v for k, v in item.items() if k != "schedule"} for item in originals]
+    after = [dict(before[0], **proposed), dict(before[1], suspended=True)]
+    data = {"summary": f"Keep note {ids[0]} and suspend note {ids[1]}",
+            "merged_notes": ids, "before": before, "after": after}
+    if merge_notes(ids) != originals:
+        raise ValueError("Card merge preview is stale. Preview again.")
+    with record("merge_cards", data):
+        apply_merge(ids, before, after)
+
+
+def apply_merge(ids, current, target):
+    if merge_notes(ids, include_schedule=False) != current:
+        raise ValueError("Cards changed. Check both notes before continuing.")
+    fields = {"Front": target[0]["front"], "Back": target[0]["back"]}
+    intermediate = [target[0], current[1]]
+    try:
+        if current[0] != target[0]:
+            apply_edit(ids[0], fields, field_digest(fields))
+        if merge_notes(ids, include_schedule=False) != intermediate:
+            raise RuntimeError("Card state changed during the merge.")
+        action = "suspend" if target[1]["suspended"] else "unsuspend"
+        anki_request(action, {"cards": [target[1]["card_id"]]})
+        if merge_notes(ids, include_schedule=False) != target:
+            raise RuntimeError("Could not verify both cards.")
+    except (ValueError, RuntimeError) as exc:
+        # Restore the first note only if the second write definitely did not apply.
+        actual = merge_notes(ids, include_schedule=False)
+        if actual == target:
+            return
+        if actual == intermediate and intermediate != current:
+            original = {"Front": current[0]["front"], "Back": current[0]["back"]}
+            apply_edit(ids[0], original, field_digest(original))
+        raise RuntimeError(f"Merge interrupted. Check notes {ids} before retrying. {exc}") from exc
+
+
 def preview_change(data, redo):
     if "deck" in data:
         check_deck(data, redo)
@@ -171,6 +242,10 @@ def preview_change(data, redo):
 
     current = data["before" if redo else "after"]
     target = data["after" if redo else "before"]
+    if "merged_notes" in data:
+        if merge_notes(data["merged_notes"], include_schedule=False) != current:
+            raise ValueError("One of the merged notes changed. Check both cards.")
+        return {"current": current, "target": target}
     if "note_id" in data:
         if field_digest(note_fields(data["note_id"])) != data["before_hash" if redo else "after_hash"]:
             raise ValueError("Note has changed since this operation. Refusing to overwrite edits.")
@@ -212,6 +287,10 @@ def apply_edit(note_id, fields, expected):
 
 
 def apply_change(action, data, redo, profile):
+    if action == "merge_cards":
+        apply_merge(data["merged_notes"], data["before" if redo else "after"],
+                    data["after" if redo else "before"])
+        return
     if "deck" in data:
         check_deck(data, redo)
         if redo:
