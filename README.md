@@ -19,36 +19,34 @@ You can also attach a PDF to Claude and ask it to make cards from your notes. Cl
 You'll need [Python 3.11 or later](https://www.python.org/downloads/), [Anki Desktop](https://apps.ankiweb.net/), and an MCP-compatible assistant such as Claude Desktop.
 
 1. Install [AnkiConnect](https://ankiweb.net/shared/info/2055492159): in Anki, select **Tools > Add-ons > Get Add-ons**, enter `2055492159`, and restart Anki.
-2. Download the project and create a virtual environment:
+2. Create a virtual environment for Anki MCP:
 
    ```sh
-   git clone https://github.com/Yuvsin/AnkiMCP.git
-   cd AnkiMCP
-   python -m venv .venv
+   python -m venv ankimcp-env
    ```
 
 3. Activate the environment:
 
    ```powershell
    # Windows PowerShell
-   .\.venv\Scripts\Activate.ps1
+   .\ankimcp-env\Scripts\Activate.ps1
    ```
 
    ```sh
    # macOS / Linux
-   source .venv/bin/activate
+   source ankimcp-env/bin/activate
    ```
 
-4. Install the dependencies:
+4. Install Anki MCP with duplicate detection and topic grouping:
 
    ```sh
-   python -m pip install -r requirements/core.txt
+   python -m pip install "ankimcp-yuvsin[semantic]"
    ```
 
-   For duplicate detection and topic grouping, also run:
+   For a smaller installation without those features, use:
 
    ```sh
-   python -m pip install -r requirements/semantic.txt
+   python -m pip install ankimcp-yuvsin
    ```
 
    The similarity model downloads the first time you use it.
@@ -57,20 +55,26 @@ You'll need [Python 3.11 or later](https://www.python.org/downloads/), [Anki Des
 
 ## Connect Claude Desktop
 
-Open Claude Desktop's local MCP settings and edit `claude_desktop_config.json`. Add an `anki` entry under `mcpServers`, using the full paths to your Python executable and `server.py`:
+With the environment activated, find its Python path:
+
+```sh
+python -c "import sys; print(sys.executable)"
+```
+
+Open Claude Desktop's local MCP settings and edit `claude_desktop_config.json`. Add an `anki` entry under `mcpServers`, replacing the example with the full path printed above:
 
 ```json
 {
   "mcpServers": {
     "anki": {
-      "command": "/path/to/AnkiMCP/.venv/bin/python",
-      "args": ["/path/to/AnkiMCP/server.py"]
+      "command": "/path/to/ankimcp-env/bin/python",
+      "args": ["-m", "ankimcp.server"]
     }
   }
 }
 ```
 
-On Windows, the Python path ends in `.venv/Scripts/python.exe`. If the file already contains settings or other servers, add the `anki` entry without replacing them. Fully quit and reopen Claude Desktop, then try:
+On Windows, the Python path ends in `ankimcp-env/Scripts/python.exe`; use forward slashes or doubled backslashes in JSON. If the file already contains settings or other servers, add the `anki` entry without replacing them. Fully quit and reopen Claude Desktop, then try:
 
 > Using Anki MCP, list my decks.
 
@@ -93,13 +97,13 @@ By default, deleting a card or deck through Anki MCP suspends the affected cards
 
 ## Testing
 
-Run the automated tests from the project folder:
+To run the automated tests, clone the [GitHub repository](https://github.com/Yuvsin/AnkiMCP) and run this from the project folder:
 
 ```sh
 python -m unittest -v
 ```
 
-To try individual tools, use the [MCP Inspector](https://github.com/modelcontextprotocol/inspector). Point it to your virtual environment's Python executable and this project's `server.py`. Try `hello` to test the server, then `list_decks` to test the Anki connection.
+To try individual tools, use the [MCP Inspector](https://github.com/modelcontextprotocol/inspector). Set its command to your environment's Python executable and its arguments to `-m` and `ankimcp.server`. Try `hello` to test the server, then `list_decks` to test the Anki connection.
 
 ## License
 
