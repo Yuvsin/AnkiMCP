@@ -6,7 +6,10 @@ import os
 from pathlib import Path
 import sqlite3
 
-from anki_client import anki_request
+if __package__:
+    from .anki_client import anki_request
+else:
+    from anki_client import anki_request
 
 
 @contextmanager

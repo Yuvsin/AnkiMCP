@@ -51,7 +51,8 @@ def get_model():
     except ImportError as exc:
         raise RuntimeError(
             "Semantic search requires optional dependencies. "
-            "Run: pip install -r requirements/semantic.txt"
+            + ("Run: pip install sentence-transformers==6.3.0 scikit-learn==1.9.1" if __package__
+               else "Run: pip install -r requirements/semantic.txt")
         ) from exc
 
     return SentenceTransformer(
@@ -103,7 +104,8 @@ def topic_groups(pairs: dict[int, tuple[str, str]], threshold: float) -> list[li
     except ImportError as exc:
         raise RuntimeError(
             "Topic clustering requires optional dependencies. "
-            "Run: pip install -r requirements/semantic.txt"
+            + ("Run: pip install sentence-transformers==6.3.0 scikit-learn==1.9.1" if __package__
+               else "Run: pip install -r requirements/semantic.txt")
         ) from exc
 
     vectors = generate_embeddings([text for pair in pairs.values() for text in pair])

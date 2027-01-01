@@ -2,7 +2,10 @@
 from collections import Counter
 from time import time
 
-from anki_client import anki_request
+if __package__:
+    from .anki_client import anki_request
+else:
+    from anki_client import anki_request
 
 
 def reviews_for(ids: list[int], days: int) -> dict[int, list[dict]]:

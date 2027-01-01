@@ -44,6 +44,20 @@ class ClientTests(unittest.TestCase):
                         "assert server.hello('Sam') == 'Hello, Sam!'"], check=True,
                        cwd=Path(__file__).resolve().parents[1])
 
+    def test_package_import(self):
+        root = Path(__file__).resolve().parents[1]
+        code = (
+            "import importlib.util, pathlib, sys; "
+            "root = pathlib.Path(sys.argv[1]); "
+            "spec = importlib.util.spec_from_file_location("
+            "'ankimcp', root / '__init__.py', submodule_search_locations=[str(root)]); "
+            "pkg = importlib.util.module_from_spec(spec); sys.modules['ankimcp'] = pkg; "
+            "spec.loader.exec_module(pkg); "
+            "from ankimcp import server; assert server.hello('Sam') == 'Hello, Sam!'; "
+            "assert callable(server.main)"
+        )
+        subprocess.run([sys.executable, "-c", code, str(root)], check=True)
+
 
 class ProtocolErrors(unittest.IsolatedAsyncioTestCase):
     async def test_optional_install_hint(self):

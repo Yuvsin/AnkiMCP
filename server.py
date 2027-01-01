@@ -10,12 +10,19 @@ from mcp.server import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import BaseModel, StrictBool, StrictInt
 
-import history
-import study
-from anki_client import anki_request
-from semantic_client import (
-    calculate_similarities, closest_matches, duplicate_pairs, field_texts, plain_text, topic_groups,
-)
+if __package__:
+    from . import history, study
+    from .anki_client import anki_request
+    from .semantic_client import (
+        calculate_similarities, closest_matches, duplicate_pairs, field_texts, plain_text, topic_groups,
+    )
+else:
+    import history
+    import study
+    from anki_client import anki_request
+    from semantic_client import (
+        calculate_similarities, closest_matches, duplicate_pairs, field_texts, plain_text, topic_groups,
+    )
 
 
 class Flashcard(BaseModel):
@@ -653,5 +660,9 @@ def redo_operation(operation_id: StrictInt, confirm: StrictBool = False) -> dict
         return history.replay(operation_id, redo=True)
 
 
-if __name__ == "__main__":
+def main():
     mcp.run()
+
+
+if __name__ == "__main__":
+    main()

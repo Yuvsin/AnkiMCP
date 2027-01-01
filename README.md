@@ -2,7 +2,7 @@
 
 Anki MCP connects an AI assistant like Claude to your local Anki collection. You can create flashcards, organize decks, find duplicates, and review your progress by asking in plain English.
 
-<img src="assets/ankimcp-demo.gif" alt="Anki MCP demo" width="600">
+<img src="https://raw.githubusercontent.com/Yuvsin/AnkiMCP/main/assets/ankimcp-demo.gif" alt="Anki MCP demo" width="600">
 
 ## What it can do
 
@@ -100,3 +100,7 @@ python -m unittest -v
 ```
 
 To try individual tools, use the [MCP Inspector](https://github.com/modelcontextprotocol/inspector). Point it to your virtual environment's Python executable and this project's `server.py`. Try `hello` to test the server, then `list_decks` to test the Anki connection.
+
+## License
+
+MIT. See the [license](https://github.com/Yuvsin/AnkiMCP/blob/main/LICENSE).
