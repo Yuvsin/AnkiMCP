@@ -2,7 +2,7 @@
 
 Anki MCP connects an AI assistant like Claude to your local Anki collection. You can create flashcards, organize decks, find duplicates, and review your progress by asking in plain English.
 
-![Anki MCP demo](assets/ankimcp-demo.gif)
+<img src="assets/ankimcp-demo.gif" alt="Anki MCP demo" width="600">
 
 ## What it can do
 
